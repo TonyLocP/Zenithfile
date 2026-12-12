@@ -1,0 +1,42 @@
+# superfile-rs
+
+A vim-flavoured TUI file manager for Linux, inspired by
+[superfile](https://github.com/yorukot/superfile).
+
+- Superfile-style layout: sidebar + file panel + preview
+- Reads existing `~/.config/superfile/config.toml` and themes
+- Vim motions, counts, visual mode, operators, registers, marks, search and
+  a `:` command line
+- `z` zoxide navigation and `s` fd file finder modals
+
+## Build
+
+```sh
+cargo build --release
+./target/release/spf-rs
+```
+
+Release builds are size-tuned (`opt-level = "z"`, fat LTO, `panic = "abort"`,
+symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| `h j k l` | parent / down / up / enter |
+| counts, `gg`, `G` | jump around |
+| `v` | visual mode |
+| `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, … |
+| `p` | paste (copy or move) |
+| `u` | undo |
+| `/`, `n`, `N` | search |
+| `:` | command line (`:cd`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
+| `m{a-z}`, `'{a-z}` | set / jump to mark |
+| `"a`–`"z` | select register |
+| `s`, `z` | fd finder, zoxide |
+| `Tab` | focus sidebar |
+| `.`, `r`, `q` | hidden files, refresh, quit |
+
+## License
+
+MIT.

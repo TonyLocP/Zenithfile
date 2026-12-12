@@ -1,0 +1,398 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+pub enum Modal {
+    Zoxide(ZoxideModal),
+    Find(FindModal),
+}
+
+pub enum ModalOutcome {
+    None,
+    Close,
+    Goto(PathBuf),
+    GotoSelect(PathBuf),
+}
+
+impl Modal {
+    pub fn zoxide() -> Self {
+        Modal::Zoxide(ZoxideModal::new())
+    }
+
+    pub fn find(cwd: PathBuf, show_hidden: bool) -> Self {
+        Modal::Find(FindModal::new(cwd, show_hidden))
+    }
+
+    pub fn tick(&mut self) {
+        if let Modal::Find(f) = self {
+            f.tick();
+        }
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> ModalOutcome {
+        match self {
+            Modal::Zoxide(z) => z.handle_key(key),
+            Modal::Find(f) => f.handle_key(key),
+        }
+    }
+
+    pub fn clamp_offset(&mut self, visible: usize) {
+        match self {
+            Modal::Zoxide(z) => z.clamp_offset(visible),
+            Modal::Find(f) => f.clamp_offset(visible),
+        }
+    }
+}
+
+fn move_cursor(cursor: &mut usize, len: usize, forward: bool) {
+    if len == 0 {
+        *cursor = 0;
+        return;
+    }
+    if forward {
+        *cursor = (*cursor + 1).min(len - 1);
+    } else {
+        *cursor = cursor.saturating_sub(1);
+    }
+}
+
+fn page_move(cursor: &mut usize, len: usize, visible: usize, forward: bool) {
+    if len == 0 {
+        *cursor = 0;
+        return;
+    }
+    let step = visible.max(1);
+    if forward {
+        *cursor = (*cursor + step).min(len - 1);
+    } else {
+        *cursor = cursor.saturating_sub(step);
+    }
+}
+
+pub struct ZoxideModal {
+    pub query: String,
+    pub results: Vec<(f64, PathBuf)>,
+    all: Vec<(f64, PathBuf)>,
+    pub cursor: usize,
+    pub offset: usize,
+    pub error: Option<String>,
+}
+
+impl ZoxideModal {
+    fn new() -> Self {
+        let mut modal = Self {
+            query: String::new(),
+            results: Vec::new(),
+            all: Vec::new(),
+            cursor: 0,
+            offset: 0,
+            error: None,
+        };
+        match std::process::Command::new("zoxide")
+            .args(["query", "-l", "-s"])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let line = line.trim_start();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let Some(pos) = line.find(char::is_whitespace) else {
+                        continue;
+                    };
+                    let score = line[..pos].parse::<f64>().unwrap_or(0.0);
+                    let path = line[pos..].trim_start();
+                    if !path.is_empty() {
+                        modal.all.push((score, PathBuf::from(path)));
+                    }
+                }
+                modal.refresh();
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                modal.error = Some(if stderr.is_empty() {
+                    "zoxide query failed".to_string()
+                } else {
+                    stderr
+                });
+            }
+            Err(e) => {
+                modal.error = Some(format!("zoxide not available: {e}"));
+            }
+        }
+        modal
+    }
+
+    fn refresh(&mut self) {
+        let terms: Vec<String> = self
+            .query
+            .split_whitespace()
+            .map(|s| s.to_lowercase())
+            .collect();
+        self.results = self
+            .all
+            .iter()
+            .filter(|(_, p)| {
+                let s = p.to_string_lossy().to_lowercase();
+                terms.iter().all(|t| s.contains(t))
+            })
+            .cloned()
+            .collect();
+        self.cursor = 0;
+        self.offset = 0;
+    }
+
+    pub fn clamp_offset(&mut self, visible: usize) {
+        if self.cursor < self.offset {
+            self.offset = self.cursor;
+        } else if visible > 0 && self.cursor >= self.offset + visible {
+            self.offset = self.cursor + 1 - visible;
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> ModalOutcome {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => return ModalOutcome::Close,
+            KeyCode::Enter => {
+                if let Some((_, path)) = self.results.get(self.cursor) {
+                    return ModalOutcome::Goto(path.clone());
+                }
+                return ModalOutcome::Close;
+            }
+            KeyCode::Up => move_cursor(&mut self.cursor, self.results.len(), false),
+            KeyCode::Down => move_cursor(&mut self.cursor, self.results.len(), true),
+            KeyCode::PageUp => page_move(&mut self.cursor, self.results.len(), 10, false),
+            KeyCode::PageDown => page_move(&mut self.cursor, self.results.len(), 10, true),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => {
+                self.cursor = self.results.len().saturating_sub(1);
+            }
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.refresh();
+            }
+            KeyCode::Char('c') if ctrl => return ModalOutcome::Close,
+            KeyCode::Char('j') if ctrl => move_cursor(&mut self.cursor, self.results.len(), true),
+            KeyCode::Char('k') if ctrl => move_cursor(&mut self.cursor, self.results.len(), false),
+            KeyCode::Char('n') if ctrl => move_cursor(&mut self.cursor, self.results.len(), true),
+            KeyCode::Char('p') if ctrl => move_cursor(&mut self.cursor, self.results.len(), false),
+            KeyCode::Char('u') if ctrl => {
+                self.query.clear();
+                self.refresh();
+            }
+            KeyCode::Char('w') if ctrl => {
+                while self.query.ends_with(' ') {
+                    self.query.pop();
+                }
+                while let Some(c) = self.query.chars().last() {
+                    if c.is_whitespace() {
+                        break;
+                    }
+                    self.query.pop();
+                }
+                self.refresh();
+            }
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                self.query.push(c);
+                self.refresh();
+            }
+            _ => {}
+        }
+        ModalOutcome::None
+    }
+}
+
+pub struct FindHit {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+struct FdMsg {
+    seq: u64,
+    hits: Vec<FindHit>,
+    error: Option<String>,
+}
+
+pub struct FindModal {
+    pub query: String,
+    pub results: Vec<FindHit>,
+    pub cursor: usize,
+    pub offset: usize,
+    pub error: Option<String>,
+    pub loading: bool,
+    cwd: PathBuf,
+    show_hidden: bool,
+    seq: u64,
+    rx: Receiver<FdMsg>,
+    tx: Sender<FdMsg>,
+}
+
+impl FindModal {
+    fn new(cwd: PathBuf, show_hidden: bool) -> Self {
+        let (tx, rx) = channel();
+        let mut modal = Self {
+            query: String::new(),
+            results: Vec::new(),
+            cursor: 0,
+            offset: 0,
+            error: None,
+            loading: false,
+            cwd,
+            show_hidden,
+            seq: 0,
+            rx,
+            tx,
+        };
+        modal.spawn_query();
+        modal
+    }
+
+    fn spawn_query(&mut self) {
+        self.seq += 1;
+        let seq = self.seq;
+        let tx = self.tx.clone();
+        let cwd = self.cwd.clone();
+        let query = self.query.clone();
+        let show_hidden = self.show_hidden;
+        self.loading = true;
+        std::thread::spawn(move || {
+            let mut cmd = std::process::Command::new("fd");
+            cmd.arg("--max-results")
+                .arg("200")
+                .arg("--color")
+                .arg("never");
+            if show_hidden {
+                cmd.arg("--hidden");
+            }
+            if !query.is_empty() {
+                cmd.arg("--").arg(&query);
+            }
+            cmd.current_dir(&cwd);
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    let mut hits = Vec::new();
+                    for line in text.lines() {
+                        let line = line.trim_end_matches('/');
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let path = cwd.join(line);
+                        let is_dir = std::fs::metadata(&path)
+                            .map(|m| m.is_dir())
+                            .unwrap_or(false);
+                        hits.push(FindHit { path, is_dir });
+                    }
+                    let _ = tx.send(FdMsg {
+                        seq,
+                        hits,
+                        error: None,
+                    });
+                }
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let _ = tx.send(FdMsg {
+                        seq,
+                        hits: Vec::new(),
+                        error: Some(if stderr.is_empty() {
+                            "fd failed".to_string()
+                        } else {
+                            stderr
+                        }),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(FdMsg {
+                        seq,
+                        hits: Vec::new(),
+                        error: Some(format!(
+                            "fd not available: {e} (install fd or set find_file_support)"
+                        )),
+                    });
+                }
+            }
+        });
+    }
+
+    fn tick(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            if msg.seq != self.seq {
+                continue;
+            }
+            self.loading = false;
+            self.error = msg.error;
+            if self.error.is_none() {
+                self.results = msg.hits;
+                self.cursor = 0;
+                self.offset = 0;
+            }
+        }
+    }
+
+    pub fn clamp_offset(&mut self, visible: usize) {
+        if self.cursor < self.offset {
+            self.offset = self.cursor;
+        } else if visible > 0 && self.cursor >= self.offset + visible {
+            self.offset = self.cursor + 1 - visible;
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> ModalOutcome {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => return ModalOutcome::Close,
+            KeyCode::Enter => {
+                if let Some(hit) = self.results.get(self.cursor) {
+                    return if hit.is_dir {
+                        ModalOutcome::Goto(hit.path.clone())
+                    } else {
+                        ModalOutcome::GotoSelect(hit.path.clone())
+                    };
+                }
+                return ModalOutcome::Close;
+            }
+            KeyCode::Up => move_cursor(&mut self.cursor, self.results.len(), false),
+            KeyCode::Down => move_cursor(&mut self.cursor, self.results.len(), true),
+            KeyCode::PageUp => page_move(&mut self.cursor, self.results.len(), 10, false),
+            KeyCode::PageDown => page_move(&mut self.cursor, self.results.len(), 10, true),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => {
+                self.cursor = self.results.len().saturating_sub(1);
+            }
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.spawn_query();
+            }
+            KeyCode::Char('c') if ctrl => return ModalOutcome::Close,
+            KeyCode::Char('j') if ctrl => move_cursor(&mut self.cursor, self.results.len(), true),
+            KeyCode::Char('k') if ctrl => move_cursor(&mut self.cursor, self.results.len(), false),
+            KeyCode::Char('n') if ctrl => move_cursor(&mut self.cursor, self.results.len(), true),
+            KeyCode::Char('p') if ctrl => move_cursor(&mut self.cursor, self.results.len(), false),
+            KeyCode::Char('u') if ctrl => {
+                self.query.clear();
+                self.spawn_query();
+            }
+            KeyCode::Char('w') if ctrl => {
+                while self.query.ends_with(' ') {
+                    self.query.pop();
+                }
+                while let Some(c) = self.query.chars().last() {
+                    if c.is_whitespace() {
+                        break;
+                    }
+                    self.query.pop();
+                }
+                self.spawn_query();
+            }
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                self.query.push(c);
+                self.spawn_query();
+            }
+            _ => {}
+        }
+        ModalOutcome::None
+    }
+}

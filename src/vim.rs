@@ -1,0 +1,529 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Visual,
+    Command,
+    Search,
+    Rename,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Normal => "NORMAL",
+            Mode::Visual => "VISUAL",
+            Mode::Command => "COMMAND",
+            Mode::Search => "SEARCH",
+            Mode::Rename => "RENAME",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motion {
+    Up,
+    Down,
+    Top,
+    Middle,
+    Bottom,
+    HalfUp,
+    HalfDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Delete,
+    Yank,
+    Cut,
+}
+
+impl Op {
+    fn label(self) -> &'static str {
+        match self {
+            Op::Delete => "d",
+            Op::Yank => "y",
+            Op::Cut => "x",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkPending {
+    Set,
+    Jump,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Move(Motion, u32),
+    GotoLine(u32),
+    Enter,
+    Parent,
+    VisualStart,
+    VisualExit,
+    Trash(u32, bool),
+    Yank(u32, bool),
+    Cut(u32, bool),
+    Paste,
+    Undo,
+    SearchStart,
+    SearchCommit(String),
+    SearchCancel,
+    SearchNext,
+    SearchPrev,
+    CommandStart,
+    CommandCommit(String),
+    CommandCancel,
+    RenameStart,
+    RenameCommit(String),
+    RenameCancel,
+    SetMark(char),
+    JumpMark(char),
+    Fd,
+    Zoxide,
+    ToggleSelect,
+    ToggleHidden,
+    Refresh,
+    Quit,
+    Nop,
+}
+
+pub struct Vim {
+    pub mode: Mode,
+    pub input: String,
+    input_fresh: bool,
+    count: Option<u32>,
+    op: Option<Op>,
+    g_pending: bool,
+    awaiting_register: bool,
+    mark: Option<MarkPending>,
+    pub register: Option<char>,
+}
+
+impl Default for Vim {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Vim {
+    pub fn new() -> Self {
+        Self {
+            mode: Mode::Normal,
+            input: String::new(),
+            input_fresh: false,
+            count: None,
+            op: None,
+            g_pending: false,
+            awaiting_register: false,
+            mark: None,
+            register: None,
+        }
+    }
+
+    pub fn start_input(&mut self, mode: Mode, prefill: String) {
+        self.mode = mode;
+        self.input_fresh = !prefill.is_empty();
+        self.input = prefill;
+        self.reset_pending();
+    }
+
+    pub fn pending_display(&self) -> String {
+        let mut s = String::new();
+        if let Some(n) = self.count {
+            s.push_str(&n.to_string());
+        }
+        if let Some(op) = self.op {
+            s.push_str(op.label());
+        }
+        if self.g_pending {
+            s.push('g');
+        }
+        if self.awaiting_register {
+            s.push('"');
+        }
+        s
+    }
+
+    fn reset_pending(&mut self) {
+        self.count = None;
+        self.op = None;
+        self.g_pending = false;
+        self.awaiting_register = false;
+        self.mark = None;
+    }
+
+    fn take_count(&mut self, default: u32) -> u32 {
+        match self.count.take() {
+            Some(0) | None => default,
+            Some(n) => n,
+        }
+    }
+
+    fn op_action(&self, op: Op, n: u32, up: bool) -> Action {
+        match op {
+            Op::Delete => Action::Trash(n, up),
+            Op::Yank => Action::Yank(n, up),
+            Op::Cut => Action::Cut(n, up),
+        }
+    }
+
+    pub fn handle(&mut self, key: KeyEvent) -> Action {
+        if matches!(self.mode, Mode::Command | Mode::Search | Mode::Rename) {
+            return self.handle_input(key);
+        }
+
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if alt {
+            return Action::Nop;
+        }
+
+        if key.code == KeyCode::Esc {
+            let was_visual = self.mode == Mode::Visual;
+            self.mode = Mode::Normal;
+            self.reset_pending();
+            return if was_visual {
+                Action::VisualExit
+            } else {
+                Action::Nop
+            };
+        }
+
+        if let Some(pending) = self.mark.take() {
+            if let KeyCode::Char(c) = key.code {
+                if c.is_ascii_lowercase() {
+                    return match pending {
+                        MarkPending::Set => Action::SetMark(c),
+                        MarkPending::Jump => Action::JumpMark(c),
+                    };
+                }
+            }
+            self.reset_pending();
+            return Action::Nop;
+        }
+
+        if self.awaiting_register {
+            self.awaiting_register = false;
+            if let KeyCode::Char(c) = key.code {
+                if c.is_ascii_lowercase() {
+                    self.register = Some(c);
+                } else if c == '"' {
+                    self.register = None;
+                }
+            }
+            return Action::Nop;
+        }
+
+        if ctrl {
+            let n = self.take_count(1);
+            return match key.code {
+                KeyCode::Char('d') => Action::Move(Motion::HalfDown, n),
+                KeyCode::Char('u') => Action::Move(Motion::HalfUp, n),
+                KeyCode::Char('j') => Action::Move(Motion::Down, 1),
+                KeyCode::Char('k') => Action::Move(Motion::Up, 1),
+                KeyCode::Char('c') => Action::Quit,
+                _ => Action::Nop,
+            };
+        }
+
+        // Count prefix.
+        if let KeyCode::Char(c) = key.code {
+            if c.is_ascii_digit() {
+                if c == '0' && self.count.is_none() {
+                    return Action::Nop;
+                }
+                let d = c.to_digit(10).unwrap_or(0);
+                self.count = Some(
+                    self.count
+                        .unwrap_or(0)
+                        .saturating_mul(10)
+                        .saturating_add(d),
+                );
+                return Action::Nop;
+            }
+        }
+
+        if self.g_pending {
+            self.g_pending = false;
+            if key.code == KeyCode::Char('g') {
+                let n = self.take_count(0);
+                return if n == 0 {
+                    Action::Move(Motion::Top, 1)
+                } else {
+                    Action::GotoLine(n)
+                };
+            }
+            self.reset_pending();
+            // Fall through: `g` followed by anything else is a no-op prefix.
+        }
+
+        // An operator is waiting for a motion (dd, d3j, yy, ...).
+        if let Some(op) = self.op {
+            let n = self.take_count(1);
+            let action = match key.code {
+                KeyCode::Char('d') if op == Op::Delete => Some(self.op_action(op, n, false)),
+                KeyCode::Char('y') if op == Op::Yank => Some(self.op_action(op, n, false)),
+                KeyCode::Char('x') if op == Op::Cut => Some(self.op_action(op, n, false)),
+                KeyCode::Char('j') | KeyCode::Down => {
+                    Some(self.op_action(op, n.saturating_add(1), false))
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    Some(self.op_action(op, n.saturating_add(1), true))
+                }
+                KeyCode::Char('G') => Some(self.op_action(op, 0, false)),
+                _ => None,
+            };
+            self.op = None;
+            self.count = None;
+            if let Some(action) = action {
+                return action;
+            }
+            // Unsupported key cancels the operator and is processed normally,
+            // so `:` or `/` still open input mode after a stray `d`/`y`/`x`.
+        }
+
+        if key.code == KeyCode::Char('G') {
+            let n = self.count.take().unwrap_or(0);
+            return Action::GotoLine(n);
+        }
+
+        let n = self.take_count(1);
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => Action::Move(Motion::Down, n),
+            KeyCode::Char('k') | KeyCode::Up => Action::Move(Motion::Up, n),
+            KeyCode::Char('h') | KeyCode::Left => Action::Parent,
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => Action::Enter,
+            KeyCode::Char('H') => Action::Move(Motion::Top, n),
+            KeyCode::Char('M') => Action::Move(Motion::Middle, n),
+            KeyCode::Char('L') => Action::Move(Motion::Bottom, n),
+            KeyCode::PageUp => Action::Move(Motion::HalfUp, n),
+            KeyCode::PageDown => Action::Move(Motion::HalfDown, n),
+            KeyCode::Home => Action::Move(Motion::Top, n),
+            KeyCode::End => Action::Move(Motion::Bottom, n),
+            KeyCode::Char('g') => {
+                self.g_pending = true;
+                Action::Nop
+            }
+            KeyCode::Char('v') | KeyCode::Char('V') => {
+                if self.mode == Mode::Visual {
+                    self.mode = Mode::Normal;
+                    Action::VisualExit
+                } else {
+                    self.mode = Mode::Visual;
+                    Action::VisualStart
+                }
+            }
+            KeyCode::Char('d') => {
+                if self.mode == Mode::Visual {
+                    self.mode = Mode::Normal;
+                    Action::Trash(0, false)
+                } else {
+                    self.op = Some(Op::Delete);
+                    Action::Nop
+                }
+            }
+            KeyCode::Char('y') => {
+                if self.mode == Mode::Visual {
+                    self.mode = Mode::Normal;
+                    Action::Yank(0, false)
+                } else {
+                    self.op = Some(Op::Yank);
+                    Action::Nop
+                }
+            }
+            KeyCode::Char('x') => {
+                if self.mode == Mode::Visual {
+                    self.mode = Mode::Normal;
+                    Action::Cut(0, false)
+                } else {
+                    self.op = Some(Op::Cut);
+                    Action::Nop
+                }
+            }
+            KeyCode::Char('p') | KeyCode::Char('P') => Action::Paste,
+            KeyCode::Char('u') => Action::Undo,
+            KeyCode::Char('c') => Action::RenameStart,
+            KeyCode::Char('m') => {
+                self.mark = Some(MarkPending::Set);
+                Action::Nop
+            }
+            KeyCode::Char('\'') => {
+                self.mark = Some(MarkPending::Jump);
+                Action::Nop
+            }
+            KeyCode::Char('"') => {
+                self.awaiting_register = true;
+                Action::Nop
+            }
+            KeyCode::Char('/') => {
+                self.start_input(Mode::Search, String::new());
+                Action::SearchStart
+            }
+            KeyCode::Char(':') => {
+                self.start_input(Mode::Command, String::new());
+                Action::CommandStart
+            }
+            KeyCode::Char('n') => Action::SearchNext,
+            KeyCode::Char('N') => Action::SearchPrev,
+            KeyCode::Char('s') => Action::Fd,
+            KeyCode::Char('z') => Action::Zoxide,
+            KeyCode::Char(' ') => Action::ToggleSelect,
+            KeyCode::Char('.') => Action::ToggleHidden,
+            KeyCode::Char('r') => Action::Refresh,
+            KeyCode::Char('q') => Action::Quit,
+            _ => Action::Nop,
+        }
+    }
+
+    fn handle_input(&mut self, key: KeyEvent) -> Action {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Esc {
+            let mode = self.mode;
+            self.mode = Mode::Normal;
+            self.input.clear();
+            self.input_fresh = false;
+            return match mode {
+                Mode::Command => Action::CommandCancel,
+                Mode::Search => Action::SearchCancel,
+                Mode::Rename => Action::RenameCancel,
+                _ => Action::Nop,
+            };
+        }
+        if key.code == KeyCode::Enter {
+            let text = self.input.clone();
+            let mode = self.mode;
+            self.mode = Mode::Normal;
+            self.input.clear();
+            self.input_fresh = false;
+            return match mode {
+                Mode::Command => Action::CommandCommit(text),
+                Mode::Search => Action::SearchCommit(text),
+                Mode::Rename => Action::RenameCommit(text),
+                _ => Action::Nop,
+            };
+        }
+        if ctrl {
+            match key.code {
+                KeyCode::Char('u') => {
+                    self.input.clear();
+                    self.input_fresh = false;
+                }
+                KeyCode::Char('w') => {
+                    self.input_fresh = false;
+                    while self.input.ends_with(' ') {
+                        self.input.pop();
+                    }
+                    while let Some(c) = self.input.chars().last() {
+                        if c.is_whitespace() {
+                            break;
+                        }
+                        self.input.pop();
+                    }
+                }
+                KeyCode::Char('c') => {
+                    let mode = self.mode;
+                    self.mode = Mode::Normal;
+                    self.input.clear();
+                    self.input_fresh = false;
+                    return match mode {
+                        Mode::Command => Action::CommandCancel,
+                        Mode::Search => Action::SearchCancel,
+                        Mode::Rename => Action::RenameCancel,
+                        _ => Action::Nop,
+                    };
+                }
+                _ => {}
+            }
+            return Action::Nop;
+        }
+        match key.code {
+            KeyCode::Backspace => {
+                self.input.pop();
+                self.input_fresh = false;
+            }
+            KeyCode::Char(c) => {
+                if self.input_fresh {
+                    self.input.clear();
+                    self.input_fresh = false;
+                }
+                self.input.push(c);
+            }
+            _ => {}
+        }
+        Action::Nop
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn counts_apply_to_motion() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('3')), Action::Nop);
+        assert_eq!(vim.handle(key('j')), Action::Move(Motion::Down, 3));
+    }
+
+    #[test]
+    fn gg_and_G() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('g')), Action::Move(Motion::Top, 1));
+        assert_eq!(vim.handle(key('G')), Action::GotoLine(0));
+        assert_eq!(vim.handle(key('4')), Action::Nop);
+        assert_eq!(vim.handle(key('G')), Action::GotoLine(4));
+    }
+
+    #[test]
+    fn dd_and_yj() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('d')), Action::Nop);
+        assert_eq!(vim.handle(key('d')), Action::Trash(1, false));
+
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('y')), Action::Nop);
+        assert_eq!(vim.handle(key('2')), Action::Nop);
+        assert_eq!(vim.handle(key('j')), Action::Yank(3, false));
+    }
+
+    #[test]
+    fn visual_yank() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('v')), Action::VisualStart);
+        assert_eq!(vim.mode, Mode::Visual);
+        assert_eq!(vim.handle(key('y')), Action::Yank(0, false));
+        assert_eq!(vim.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn ctrl_j_and_k_are_movements() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(ctrl('j')), Action::Move(Motion::Down, 1));
+        assert_eq!(vim.handle(ctrl('k')), Action::Move(Motion::Up, 1));
+    }
+
+    #[test]
+    fn command_input() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key(':')), Action::CommandStart);
+        assert_eq!(vim.mode, Mode::Command);
+        assert_eq!(vim.handle(key('q')), Action::Nop);
+        assert_eq!(
+            vim.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::CommandCommit("q".into())
+        );
+        assert_eq!(vim.mode, Mode::Normal);
+    }
+}

@@ -1,0 +1,1152 @@
+use crate::config::{self, Config, Palette, Theme};
+use crate::fs::{self, Entry, TrashItem};
+use crate::modal::Modal;
+use crate::vim::{Action, Mode, Motion, Vim};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use ratatui::symbols::border::Set as BorderSet;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+pub struct Panel {
+    pub cwd: PathBuf,
+    pub entries: Vec<Entry>,
+    pub cursor: usize,
+    pub offset: usize,
+    pub view_height: usize,
+    pub selected: HashSet<PathBuf>,
+    pub error: Option<String>,
+}
+
+impl Panel {
+    fn new(cwd: PathBuf, show_hidden: bool) -> Self {
+        let mut p = Self {
+            cwd,
+            entries: Vec::new(),
+            cursor: 0,
+            offset: 0,
+            view_height: 20,
+            selected: HashSet::new(),
+            error: None,
+        };
+        p.reload(show_hidden, None);
+        p
+    }
+
+    pub fn current(&self) -> Option<&Entry> {
+        self.entries.get(self.cursor)
+    }
+
+    fn reload(&mut self, show_hidden: bool, select: Option<&str>) {
+        match fs::list_dir(&self.cwd, show_hidden) {
+            Ok(entries) => {
+                self.entries = entries;
+                self.error = None;
+                if let Some(name) = select {
+                    if let Some(i) = self.entries.iter().position(|e| e.name == name) {
+                        self.cursor = i;
+                    }
+                }
+            }
+            Err(e) => {
+                self.entries.clear();
+                self.error = Some(e.to_string());
+            }
+        }
+        if self.entries.is_empty() {
+            self.cursor = 0;
+        } else if self.cursor >= self.entries.len() {
+            self.cursor = self.entries.len() - 1;
+        }
+        self.offset = 0;
+        if self.selected.iter().any(|p| !p.exists()) {
+            self.selected.retain(|p| p.exists());
+        }
+    }
+}
+
+pub enum SidebarRow {
+    Header { icon: &'static str, title: String },
+    Item { icon: &'static str, label: String, path: PathBuf },
+}
+
+pub struct Sidebar {
+    pub rows: Vec<SidebarRow>,
+    pub cursor: usize,
+}
+
+impl Sidebar {
+    fn build() -> Self {
+        let home = config::home_dir();
+        let mut rows = Vec::new();
+        let pinned: &[(&str, &str, &str)] = &[
+            ("\u{f02dc}", "Home", ""),
+            ("\u{f01c4}", "Desktop", "Desktop"),
+            ("\u{f03d4}", "Downloads", "Downloads"),
+            ("\u{f0219}", "Documents", "Documents"),
+            ("\u{f02e9}", "Pictures", "Pictures"),
+            ("\u{f0381}", "Videos", "Videos"),
+            ("\u{266c}", "Music", "Music"),
+            ("\u{f03e2}", "Templates", "Templates"),
+            ("\u{f0ac}", "PublicShare", "Public"),
+        ];
+        for (icon, label, sub) in pinned {
+            let p = if sub.is_empty() { home.clone() } else { home.join(sub) };
+            if p.exists() {
+                rows.push(SidebarRow::Item {
+                    icon,
+                    label: (*label).to_string(),
+                    path: p,
+                });
+            }
+        }
+        let trash = home.join(".local/share/Trash/files");
+        if trash.exists() {
+            rows.push(SidebarRow::Item {
+                icon: "\u{f1f8}",
+                label: "Trash".to_string(),
+                path: trash,
+            });
+        }
+        let disks = disk_rows();
+        if !disks.is_empty() {
+            rows.push(SidebarRow::Header {
+                icon: "\u{f11f0}",
+                title: "Disks".to_string(),
+            });
+            for (label, path) in disks {
+                rows.push(SidebarRow::Item {
+                    icon: "\u{f11f0}",
+                    label,
+                    path,
+                });
+            }
+        }
+        let cursor = rows
+            .iter()
+            .position(|r| matches!(r, SidebarRow::Item { .. }))
+            .unwrap_or(0);
+        Self { rows, cursor }
+    }
+
+    fn select_next(&mut self, forward: bool) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let mut i = self.cursor;
+        loop {
+            i = if forward {
+                (i + 1) % self.rows.len()
+            } else if i == 0 {
+                self.rows.len() - 1
+            } else {
+                i - 1
+            };
+            if matches!(self.rows[i], SidebarRow::Item { .. }) {
+                self.cursor = i;
+                return;
+            }
+            if i == self.cursor {
+                return;
+            }
+        }
+    }
+
+    pub fn selected_path(&self) -> Option<&PathBuf> {
+        match self.rows.get(self.cursor) {
+            Some(SidebarRow::Item { path, .. }) => Some(path),
+            _ => None,
+        }
+    }
+}
+
+fn disk_rows() -> Vec<(String, PathBuf)> {
+    let out = std::process::Command::new("df")
+        .args([
+            "-P",
+            "-l",
+            "-x",
+            "tmpfs",
+            "-x",
+            "devtmpfs",
+            "-x",
+            "squashfs",
+            "-x",
+            "overlay",
+            "-x",
+            "efivarfs",
+        ])
+        .output();
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut seen = HashSet::new();
+    let mut seen_dev = HashSet::new();
+    let mut rows = Vec::new();
+    for line in text.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let mount = fields[5..].join(" ").replace("\\040", " ");
+        if !mount.starts_with('/')
+            || mount.starts_with("/proc")
+            || mount.starts_with("/sys")
+            || mount.starts_with("/dev")
+            || mount.starts_with("/run")
+            || mount.starts_with("/boot")
+        {
+            continue;
+        }
+        if !seen.insert(mount.clone()) || !seen_dev.insert(fields[0].to_string()) {
+            continue;
+        }
+        let label = if mount == "/" {
+            "Root".to_string()
+        } else {
+            Path::new(&mount)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| mount.clone())
+        };
+        rows.push((label, PathBuf::from(mount)));
+        if rows.len() >= 6 {
+            break;
+        }
+    }
+    rows
+}
+
+pub struct Preview {
+    pub title: String,
+    pub kind: PreviewKind,
+}
+
+pub enum PreviewKind {
+    None,
+    Text(Vec<String>),
+    Dir(Vec<Entry>),
+    Info(Vec<String>),
+    Image(String),
+}
+
+impl Preview {
+    fn none() -> Self {
+        Self {
+            title: String::new(),
+            kind: PreviewKind::None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Register {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+pub enum UndoOp {
+    Trash(Vec<TrashItem>),
+    Copy(Vec<PathBuf>),
+    Move(Vec<(PathBuf, PathBuf)>),
+    Rename { from: PathBuf, to: PathBuf },
+    Create(PathBuf),
+}
+
+pub struct Message {
+    pub text: String,
+    pub error: bool,
+    pub until: Instant,
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub theme: Theme,
+    pub palette: Palette,
+    pub border: BorderSet,
+    pub vim: Vim,
+    pub panel: Panel,
+    pub preview: Preview,
+    pub preview_path: Option<PathBuf>,
+    pub preview_open: bool,
+    pub show_hidden: bool,
+    pub sidebar: Sidebar,
+    pub focus_sidebar: bool,
+    pub modal: Option<Modal>,
+    pub registers: HashMap<char, Register>,
+    pub unnamed: Option<Register>,
+    pub marks: HashMap<char, PathBuf>,
+    pub undo: Vec<UndoOp>,
+    pub message: Option<Message>,
+    pub search_query: Option<String>,
+    pub search_origin: Option<usize>,
+    pub visual_anchor: Option<usize>,
+    pub should_quit: bool,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let loaded = config::load();
+        let palette = Palette::from_theme(&loaded.theme);
+        let border = loaded.config.border_set();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| config::home_dir());
+        let cwd = cwd.canonicalize().unwrap_or(cwd);
+        let show_hidden = false;
+        let panel = Panel::new(cwd, show_hidden);
+        let sidebar = Sidebar::build();
+        let mut app = Self {
+            preview_open: loaded.config.default_open_file_preview,
+            cfg: loaded.config,
+            theme: loaded.theme,
+            palette,
+            border,
+            vim: Vim::new(),
+            panel,
+            preview: Preview::none(),
+            preview_path: None,
+            show_hidden,
+            sidebar,
+            focus_sidebar: false,
+            modal: None,
+            registers: HashMap::new(),
+            unnamed: None,
+            marks: HashMap::new(),
+            undo: Vec::new(),
+            message: None,
+            search_query: None,
+            search_origin: None,
+            visual_anchor: None,
+            should_quit: false,
+        };
+        app.refresh_preview();
+        app
+    }
+
+    pub fn message(&self) -> Option<&Message> {
+        self.message
+            .as_ref()
+            .filter(|m| Instant::now() < m.until)
+    }
+
+    fn info(&mut self, text: impl Into<String>) {
+        self.message = Some(Message {
+            text: text.into(),
+            error: false,
+            until: Instant::now() + Duration::from_secs(4),
+        });
+    }
+
+    fn error(&mut self, text: impl Into<String>) {
+        self.message = Some(Message {
+            text: text.into(),
+            error: true,
+            until: Instant::now() + Duration::from_secs(6),
+        });
+    }
+
+    pub fn tick(&mut self) {
+        if let Some(modal) = self.modal.as_mut() {
+            modal.tick();
+        }
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if self.modal.is_some() {
+            self.handle_modal_key(key);
+            return;
+        }
+        if matches!(self.vim.mode, Mode::Normal | Mode::Visual) {
+            if key.code == KeyCode::Tab {
+                self.focus_sidebar = !self.focus_sidebar;
+                return;
+            }
+            if self.focus_sidebar {
+                self.handle_sidebar_key(key);
+                return;
+            }
+        }
+        let action = self.vim.handle(key);
+        let in_search = self.vim.mode == Mode::Search;
+        self.apply(action);
+        if in_search && self.vim.mode == Mode::Search {
+            self.apply_live_search();
+        }
+    }
+
+    fn handle_sidebar_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => self.sidebar.select_next(true),
+            KeyCode::Char('k') | KeyCode::Up => self.sidebar.select_next(false),
+            KeyCode::Tab | KeyCode::Esc | KeyCode::Char('h') => self.focus_sidebar = false,
+            KeyCode::Enter | KeyCode::Char('l') => {
+                if let Some(path) = self.sidebar.selected_path().cloned() {
+                    if path.exists() {
+                        self.goto_path(path, None);
+                        self.focus_sidebar = false;
+                    } else {
+                        self.error(format!("{} does not exist", path.display()));
+                    }
+                }
+            }
+            KeyCode::Char('q') => self.should_quit = true,
+            _ => {}
+        }
+    }
+
+    fn handle_modal_key(&mut self, key: KeyEvent) {
+        let outcome = match self.modal.as_mut() {
+            Some(m) => m.handle_key(key),
+            None => return,
+        };
+        use crate::modal::ModalOutcome;
+        match outcome {
+            ModalOutcome::None => {}
+            ModalOutcome::Close => self.modal = None,
+            ModalOutcome::Goto(path) => {
+                self.modal = None;
+                self.goto_path(path, None);
+            }
+            ModalOutcome::GotoSelect(path) => {
+                self.modal = None;
+                let name = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let parent = path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.panel.cwd.clone());
+                self.goto_path(parent, Some(&name));
+            }
+        }
+    }
+
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::Move(motion, n) => self.motion(motion, n),
+            Action::GotoLine(n) => {
+                let target = if n == 0 {
+                    self.panel.entries.len().saturating_sub(1)
+                } else {
+                    (n as usize).saturating_sub(1)
+                };
+                self.set_cursor(target);
+            }
+            Action::Enter => {
+                if let Some(entry) = self.panel.current().cloned() {
+                    if entry.is_dir {
+                        self.goto_path(entry.path, None);
+                    } else {
+                        self.open_external(&entry.path);
+                    }
+                }
+            }
+            Action::Parent => {
+                if let Some(parent) = self.panel.cwd.parent().map(Path::to_path_buf) {
+                    let old = self
+                        .panel
+                        .cwd
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string());
+                    self.goto_path(parent, old.as_deref());
+                }
+            }
+            Action::VisualStart => {
+                self.visual_anchor = Some(self.panel.cursor);
+            }
+            Action::VisualExit => {
+                self.visual_anchor = None;
+            }
+            Action::Trash(n, up) => {
+                let indices = self.target_indices(n, up);
+                self.trash_indices(&indices);
+            }
+            Action::Yank(n, up) => {
+                let indices = self.target_indices(n, up);
+                self.yank_indices(&indices, false);
+            }
+            Action::Cut(n, up) => {
+                let indices = self.target_indices(n, up);
+                self.yank_indices(&indices, true);
+            }
+            Action::Paste => self.paste(),
+            Action::Undo => self.undo(),
+            Action::SearchStart => {
+                self.search_origin = Some(self.panel.cursor);
+                self.search_query = None;
+            }
+            Action::SearchCommit(text) => {
+                if text.trim().is_empty() {
+                    self.cancel_search();
+                } else {
+                    let origin = self.search_origin.take().unwrap_or(self.panel.cursor);
+                    self.search_query = Some(text);
+                    self.jump_to_match_from(origin);
+                }
+            }
+            Action::SearchCancel => self.cancel_search(),
+            Action::SearchNext => self.search_step(true),
+            Action::SearchPrev => self.search_step(false),
+            Action::CommandStart => {}
+            Action::CommandCommit(cmd) => self.run_command(&cmd),
+            Action::CommandCancel => {}
+            Action::RenameStart => {
+                if let Some(entry) = self.panel.current() {
+                    let name = entry.name.clone();
+                    self.vim.start_input(Mode::Rename, name);
+                }
+            }
+            Action::RenameCommit(new_name) => self.rename_current(&new_name),
+            Action::RenameCancel => {}
+            Action::SetMark(c) => {
+                self.marks.insert(c, self.panel.cwd.clone());
+                self.info(format!("mark '{}' set to {}", c, self.panel.cwd.display()));
+            }
+            Action::JumpMark(c) => match self.marks.get(&c).cloned() {
+                Some(path) if path.exists() => self.goto_path(path, None),
+                Some(path) => self.error(format!("mark '{}' path missing: {}", c, path.display())),
+                None => self.error(format!("mark '{}' is not set", c)),
+            },
+            Action::Fd => {
+                if self.modal.is_none() {
+                    self.modal = Some(Modal::find(self.panel.cwd.clone(), self.show_hidden));
+                }
+            }
+            Action::Zoxide => {
+                if self.modal.is_none() {
+                    self.modal = Some(Modal::zoxide());
+                }
+            }
+            Action::ToggleSelect => {
+                if let Some(entry) = self.panel.current() {
+                    let path = entry.path.clone();
+                    if !self.panel.selected.remove(&path) {
+                        self.panel.selected.insert(path);
+                    }
+                    self.set_cursor((self.panel.cursor + 1).min(self.panel.entries.len().saturating_sub(1)));
+                }
+            }
+            Action::ToggleHidden => {
+                self.show_hidden = !self.show_hidden;
+                self.info(if self.show_hidden {
+                    "hidden files shown"
+                } else {
+                    "hidden files hidden"
+                });
+                self.reload_panel(None);
+            }
+            Action::Refresh => {
+                self.reload_panel(None);
+                self.info("refreshed");
+            }
+            Action::Quit => self.should_quit = true,
+            Action::Nop => {}
+        }
+    }
+
+    fn motion(&mut self, motion: Motion, n: u32) {
+        let len = self.panel.entries.len();
+        if len == 0 {
+            return;
+        }
+        let n = n.max(1) as usize;
+        let cursor = self.panel.cursor;
+        let half = (self.panel.view_height / 2).max(1);
+        let target = match motion {
+            Motion::Up => cursor.saturating_sub(n),
+            Motion::Down => (cursor + n).min(len - 1),
+            Motion::Top => 0,
+            Motion::Middle => (self.panel.offset + half).min(len - 1),
+            Motion::Bottom => (self.panel.offset + self.panel.view_height.saturating_sub(1)).min(len - 1),
+            Motion::HalfUp => cursor.saturating_sub(half * n),
+            Motion::HalfDown => (cursor + half * n).min(len - 1),
+        };
+        self.set_cursor(target);
+    }
+
+    fn set_cursor(&mut self, idx: usize) {
+        if self.panel.entries.is_empty() {
+            self.panel.cursor = 0;
+        } else {
+            self.panel.cursor = idx.min(self.panel.entries.len() - 1);
+        }
+        let h = self.panel.view_height.max(1);
+        if self.panel.cursor < self.panel.offset {
+            self.panel.offset = self.panel.cursor;
+        } else if self.panel.cursor >= self.panel.offset + h {
+            self.panel.offset = self.panel.cursor + 1 - h;
+        }
+        self.refresh_preview();
+    }
+
+    fn reload_panel(&mut self, select: Option<&str>) {
+        self.panel.reload(self.show_hidden, select);
+        self.preview_path = None;
+        self.refresh_preview();
+    }
+
+    fn goto_path(&mut self, path: PathBuf, select: Option<&str>) {
+        let path = if path.is_file() {
+            path.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("/"))
+        } else {
+            path
+        };
+        let path = path.canonicalize().unwrap_or(path);
+        if !path.is_dir() {
+            self.error(format!("{} is not a directory", path.display()));
+            return;
+        }
+        self.panel.cwd = path;
+        self.panel.cursor = 0;
+        self.panel.offset = 0;
+        self.panel.selected.clear();
+        self.visual_anchor = None;
+        self.search_query = None;
+        self.search_origin = None;
+        if self.vim.mode == Mode::Visual {
+            self.vim.mode = Mode::Normal;
+        }
+        self.reload_panel(select);
+    }
+
+    fn target_indices(&self, n: u32, up: bool) -> Vec<usize> {
+        let len = self.panel.entries.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let cursor = self.panel.cursor;
+        if let Some(anchor) = self.visual_anchor {
+            let (lo, hi) = if anchor <= cursor {
+                (anchor, cursor)
+            } else {
+                (cursor, anchor)
+            };
+            return (lo..=hi).collect();
+        }
+        if n > 1 {
+            let count = (n - 1) as usize;
+            if up {
+                let lo = cursor.saturating_sub(count);
+                return (lo..=cursor).collect();
+            }
+            let hi = (cursor + count).min(len - 1);
+            return (cursor..=hi).collect();
+        }
+        if !self.panel.selected.is_empty() {
+            let mut idx: Vec<usize> = self
+                .panel
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| self.panel.selected.contains(&e.path))
+                .map(|(i, _)| i)
+                .collect();
+            if idx.is_empty() {
+                idx.push(cursor);
+            }
+            idx.sort_unstable();
+            return idx;
+        }
+        vec![cursor]
+    }
+
+    fn trash_indices(&mut self, indices: &[usize]) {
+        let paths: Vec<PathBuf> = indices
+            .iter()
+            .filter_map(|&i| self.panel.entries.get(i).map(|e| e.path.clone()))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        match fs::trash_paths(&paths) {
+            Ok(items) if !items.is_empty() => {
+                for p in &paths {
+                    self.panel.selected.remove(p);
+                }
+                let count = items.len();
+                self.undo.push(UndoOp::Trash(items));
+                self.visual_anchor = None;
+                self.reload_panel(None);
+                self.info(format!("moved {} item(s) to trash (u to undo)", count));
+            }
+            Ok(_) => self.error("nothing to trash"),
+            Err(e) => self.error(format!("trash failed: {e}")),
+        }
+    }
+
+    fn yank_indices(&mut self, indices: &[usize], cut: bool) {
+        let paths: Vec<PathBuf> = indices
+            .iter()
+            .filter_map(|&i| self.panel.entries.get(i).map(|e| e.path.clone()))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let count = paths.len();
+        let reg = Register { paths, cut };
+        match self.vim.register {
+            Some(c) => {
+                self.registers.insert(c, reg);
+                self.info(format!("{} {} item(s) into register \"{}\"", if cut { "cut" } else { "yanked" }, count, c));
+            }
+            None => {
+                self.unnamed = Some(reg);
+                self.info(format!("{} {} item(s)", if cut { "cut" } else { "yanked" }, count));
+            }
+        }
+        if cut {
+            self.panel.selected.clear();
+        }
+        self.visual_anchor = None;
+    }
+
+    fn paste(&mut self) {
+        let reg = match self.vim.register {
+            Some(c) => self.registers.get(&c).cloned(),
+            None => self.unnamed.clone(),
+        };
+        let Some(reg) = reg else {
+            self.error("register is empty");
+            return;
+        };
+        let cwd = self.panel.cwd.clone();
+        let mut paths: Vec<PathBuf> = reg.paths.into_iter().filter(|p| p.exists()).collect();
+        if reg.cut {
+            paths.retain(|p| p.parent() != Some(cwd.as_path()));
+        }
+        if paths.is_empty() {
+            self.error(if reg.cut {
+                "nothing to move (already in this directory?)"
+            } else {
+                "nothing to paste"
+            });
+            return;
+        }
+        if reg.cut {
+            match fs::move_paths(&paths, &cwd) {
+                Ok(moved) if !moved.is_empty() => {
+                    let n = moved.len();
+                    self.undo.push(UndoOp::Move(moved));
+                    self.reload_panel(None);
+                    self.info(format!("moved {} item(s)", n));
+                }
+                Ok(_) => self.error("nothing to move"),
+                Err(e) => self.error(format!("move failed: {e}")),
+            }
+        } else {
+            match fs::copy_paths(&paths, &cwd) {
+                Ok(created) if !created.is_empty() => {
+                    let n = created.len();
+                    self.undo.push(UndoOp::Copy(created));
+                    self.reload_panel(None);
+                    self.info(format!("copied {} item(s)", n));
+                }
+                Ok(_) => self.error("nothing to copy"),
+                Err(e) => self.error(format!("copy failed: {e}")),
+            }
+        }
+    }
+
+    fn undo(&mut self) {
+        let Some(op) = self.undo.pop() else {
+            self.error("nothing to undo");
+            return;
+        };
+        match op {
+            UndoOp::Trash(items) => {
+                let mut restored = 0;
+                let mut last_err = None;
+                for item in &items {
+                    match fs::restore_item(item) {
+                        Ok(()) => restored += 1,
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                self.reload_panel(None);
+                if let Some(e) = last_err {
+                    self.error(format!("restored {} item(s), last error: {}", restored, e));
+                } else {
+                    self.info(format!("restored {} item(s)", restored));
+                }
+            }
+            UndoOp::Copy(paths) => {
+                let mut removed = 0;
+                for p in &paths {
+                    if fs::remove_created(p).is_ok() {
+                        removed += 1;
+                    }
+                }
+                self.reload_panel(None);
+                self.info(format!("removed {} copied item(s)", removed));
+            }
+            UndoOp::Move(pairs) => {
+                let mut moved = 0;
+                for (from, to) in &pairs {
+                    if fs::move_path(to, from).is_ok() {
+                        moved += 1;
+                    }
+                }
+                self.reload_panel(None);
+                self.info(format!("moved {} item(s) back", moved));
+            }
+            UndoOp::Rename { from, to } => match std::fs::rename(&to, &from) {
+                Ok(()) => {
+                    let name = from
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string());
+                    self.reload_panel(name.as_deref());
+                    self.info("rename undone");
+                }
+                Err(e) => self.error(format!("undo rename failed: {e}")),
+            },
+            UndoOp::Create(path) => {
+                let _ = fs::remove_created(&path);
+                self.reload_panel(None);
+                self.info("removed created item");
+            }
+        }
+    }
+
+    fn rename_current(&mut self, new_name: &str) {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            self.error("rename cancelled: empty name");
+            return;
+        }
+        let Some(entry) = self.panel.current().cloned() else {
+            return;
+        };
+        if new_name == entry.name {
+            return;
+        }
+        let to = self.panel.cwd.join(new_name);
+        if to.exists() {
+            self.error(format!("{} already exists", new_name));
+            return;
+        }
+        match std::fs::rename(&entry.path, &to) {
+            Ok(()) => {
+                self.undo.push(UndoOp::Rename {
+                    from: entry.path,
+                    to: to.clone(),
+                });
+                self.reload_panel(Some(new_name));
+                self.info(format!("renamed to {}", new_name));
+            }
+            Err(e) => self.error(format!("rename failed: {e}")),
+        }
+    }
+
+    fn run_command(&mut self, cmd: &str) {
+        let cmd = cmd.trim();
+        if cmd.is_empty() {
+            return;
+        }
+        let mut parts = cmd.split_whitespace();
+        let name = parts.next().unwrap_or("");
+        let rest = parts.collect::<Vec<_>>().join(" ");
+        match name {
+            "q" | "q!" | "quit" | "wq" => self.should_quit = true,
+            "cd" => {
+                let target = if rest.is_empty() {
+                    config::home_dir()
+                } else {
+                    fs::expand_tilde(&rest)
+                };
+                let target = if target.is_absolute() {
+                    target
+                } else {
+                    self.panel.cwd.join(target)
+                };
+                if target.is_dir() {
+                    self.goto_path(target, None);
+                } else {
+                    self.error(format!("not a directory: {}", target.display()));
+                }
+            }
+            "mkdir" | "touch" => {
+                if rest.is_empty() {
+                    self.error(format!("usage: :{} <name>", name));
+                    return;
+                }
+                let result = if name == "mkdir" {
+                    fs::create_dir(&self.panel.cwd, &rest)
+                } else {
+                    fs::create_file(&self.panel.cwd, &rest)
+                };
+                match result {
+                    Ok(path) => {
+                        self.undo.push(UndoOp::Create(path));
+                        self.reload_panel(Some(&rest));
+                        self.info(format!("created {}", rest));
+                    }
+                    Err(e) => self.error(format!("{} failed: {e}", name)),
+                }
+            }
+            "e" | "edit" => {
+                if rest.is_empty() {
+                    self.error("usage: :e <path>");
+                    return;
+                }
+                let target = fs::expand_tilde(&rest);
+                let target = if target.is_absolute() {
+                    target
+                } else {
+                    self.panel.cwd.join(target)
+                };
+                if target.exists() {
+                    self.goto_path(target, None);
+                } else {
+                    self.error(format!("not found: {}", target.display()));
+                }
+            }
+            "hidden" => {
+                self.show_hidden = !self.show_hidden;
+                self.reload_panel(None);
+                self.info(if self.show_hidden {
+                    "hidden files shown"
+                } else {
+                    "hidden files hidden"
+                });
+            }
+            "pwd" => {
+                let cwd = self.panel.cwd.display().to_string();
+                self.info(cwd);
+            }
+            "help" => {
+                self.info("hjkl move · gg/G · v visual · y/d/p · x cut · u undo · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
+            }
+            _ => self.error(format!("unknown command: {name}")),
+        }
+    }
+
+    fn open_external(&mut self, path: &Path) {
+        let result = std::process::Command::new("xdg-open")
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match result {
+            Ok(_) => self.info(format!("opened {}", path.display())),
+            Err(e) => self.error(format!("cannot open {}: {e}", path.display())),
+        }
+    }
+
+    fn apply_live_search(&mut self) {
+        let query = self.vim.input.clone();
+        if query.is_empty() {
+            self.search_query = None;
+            if let Some(origin) = self.search_origin {
+                self.set_cursor(origin);
+            }
+            return;
+        }
+        self.search_query = Some(query);
+        let origin = self.search_origin.unwrap_or(self.panel.cursor);
+        self.jump_to_match_from(origin);
+    }
+
+    fn cancel_search(&mut self) {
+        let origin = self.search_origin.take();
+        self.search_query = None;
+        if let Some(origin) = origin {
+            self.set_cursor(origin);
+        }
+    }
+
+    fn matching_indices(&self, query: &str) -> Vec<usize> {
+        let q = query.to_lowercase();
+        self.panel
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.name.to_lowercase().contains(&q))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn jump_to_match_from(&mut self, origin: usize) {
+        let Some(query) = self.search_query.clone() else {
+            return;
+        };
+        let matches = self.matching_indices(&query);
+        if matches.is_empty() {
+            self.error(format!("no match for /{}", query));
+            return;
+        }
+        let target = matches
+            .iter()
+            .find(|&&i| i >= origin)
+            .or_else(|| matches.first())
+            .copied()
+            .unwrap_or(origin);
+        self.set_cursor(target);
+    }
+
+    fn search_step(&mut self, forward: bool) {
+        let Some(query) = self.search_query.clone() else {
+            self.error("no active search (use /)");
+            return;
+        };
+        let matches = self.matching_indices(&query);
+        if matches.is_empty() {
+            self.error(format!("no match for /{}", query));
+            return;
+        }
+        let cursor = self.panel.cursor;
+        let target = if forward {
+            matches
+                .iter()
+                .find(|&&i| i > cursor)
+                .or_else(|| matches.first())
+        } else {
+            matches
+                .iter()
+                .rev()
+                .find(|&&i| i < cursor)
+                .or_else(|| matches.last())
+        };
+        if let Some(&t) = target {
+            self.set_cursor(t);
+        }
+    }
+
+    fn refresh_preview(&mut self) {
+        let Some(entry) = self.panel.current().cloned() else {
+            self.preview = Preview::none();
+            self.preview_path = None;
+            return;
+        };
+        if self.preview_path.as_deref() == Some(entry.path.as_path()) {
+            return;
+        }
+        self.preview_path = Some(entry.path.clone());
+        if entry.is_dir {
+            let entries = fs::list_dir(&entry.path, self.show_hidden).unwrap_or_default();
+            self.preview = Preview {
+                title: entry.name.clone(),
+                kind: PreviewKind::Dir(entries),
+            };
+            return;
+        }
+
+        let ext = entry
+            .path
+            .extension()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let image_exts = [
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "svg", "avif",
+        ];
+        if image_exts.contains(&ext.as_str()) {
+            self.preview = Preview {
+                title: entry.name.clone(),
+                kind: PreviewKind::Image(format!(
+                    "{} image\n{}",
+                    ext.to_uppercase(),
+                    fs::human_size(entry.size)
+                )),
+            };
+            return;
+        }
+
+        let info = format!(
+            "{}\n{}\n{}\n{}",
+            entry.name,
+            fs::human_size(entry.size),
+            if entry.is_symlink { "symlink" } else { "file" },
+            entry
+                .modified
+                .map(format_system_time)
+                .unwrap_or_else(|| "unknown".to_string())
+        );
+
+        let data = read_head(&entry.path, 256 * 1024);
+        match data {
+            Some(bytes) if !bytes.contains(&0) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let lines: Vec<String> = text
+                    .lines()
+                    .take(2000)
+                    .map(|l| l.replace('\t', "    "))
+                    .collect();
+                self.preview = Preview {
+                    title: entry.name.clone(),
+                    kind: PreviewKind::Text(lines),
+                };
+            }
+            _ => {
+                self.preview = Preview {
+                    title: entry.name.clone(),
+                    kind: PreviewKind::Info(info.lines().map(|s| s.to_string()).collect()),
+                };
+            }
+        }
+    }
+}
+
+fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.by_ref().take(limit).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+pub fn format_system_time(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        + local_offset_secs();
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        y,
+        m,
+        d,
+        rem / 3600,
+        (rem % 3600) / 60
+    )
+}
+
+fn local_offset_secs() -> i64 {
+    use std::sync::OnceLock;
+    static OFFSET: OnceLock<i64> = OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        let out = std::process::Command::new("date").arg("+%z").output();
+        let Ok(out) = out else {
+            return 0;
+        };
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let bytes = raw.as_bytes();
+        if bytes.len() != 5 {
+            return 0;
+        }
+        let sign = if bytes[0] == b'-' { -1 } else { 1 };
+        let hh = raw[1..3].parse::<i64>().unwrap_or(0);
+        let mm = raw[3..5].parse::<i64>().unwrap_or(0);
+        sign * (hh * 3600 + mm * 60)
+    })
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}

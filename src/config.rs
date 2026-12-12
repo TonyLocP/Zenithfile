@@ -1,0 +1,491 @@
+use ratatui::style::Color;
+use ratatui::symbols::border::Set as BorderSet;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"))
+        .join("superfile")
+}
+
+/// A subset of superfile's config.toml. Unknown keys are ignored.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub theme: String,
+    pub sidebar_width: u16,
+    pub default_open_file_preview: bool,
+    pub file_preview_width: u16,
+    pub show_panel_footer_info: bool,
+    pub enable_file_preview_border: bool,
+    pub border_top: String,
+    pub border_bottom: String,
+    pub border_left: String,
+    pub border_right: String,
+    pub border_top_left: String,
+    pub border_top_right: String,
+    pub border_bottom_left: String,
+    pub border_bottom_right: String,
+    pub border_middle_left: String,
+    pub border_middle_right: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: "rose-pine".into(),
+            sidebar_width: 20,
+            default_open_file_preview: true,
+            file_preview_width: 0,
+            show_panel_footer_info: true,
+            enable_file_preview_border: false,
+            border_top: "─".into(),
+            border_bottom: "─".into(),
+            border_left: "│".into(),
+            border_right: "│".into(),
+            border_top_left: "╭".into(),
+            border_top_right: "╮".into(),
+            border_bottom_left: "╰".into(),
+            border_bottom_right: "╯".into(),
+            border_middle_left: "├".into(),
+            border_middle_right: "┤".into(),
+        }
+    }
+}
+
+impl Config {
+    fn from_map(m: &HashMap<String, String>) -> Self {
+        let d = Self::default();
+        let s = |k: &str, fallback: &str| {
+            m.get(k)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        let b = |k: &str, fallback: bool| {
+            m.get(k)
+                .map(|v| v.eq_ignore_ascii_case("true"))
+                .unwrap_or(fallback)
+        };
+        let n = |k: &str, fallback: u16| {
+            m.get(k)
+                .and_then(|v| v.trim().parse::<u16>().ok())
+                .unwrap_or(fallback)
+        };
+        Self {
+            theme: s("theme", &d.theme),
+            sidebar_width: n("sidebar_width", d.sidebar_width),
+            default_open_file_preview: b(
+                "default_open_file_preview",
+                d.default_open_file_preview,
+            ),
+            file_preview_width: n("file_preview_width", d.file_preview_width),
+            show_panel_footer_info: b("show_panel_footer_info", d.show_panel_footer_info),
+            enable_file_preview_border: b(
+                "enable_file_preview_border",
+                d.enable_file_preview_border,
+            ),
+            border_top: s("border_top", &d.border_top),
+            border_bottom: s("border_bottom", &d.border_bottom),
+            border_left: s("border_left", &d.border_left),
+            border_right: s("border_right", &d.border_right),
+            border_top_left: s("border_top_left", &d.border_top_left),
+            border_top_right: s("border_top_right", &d.border_top_right),
+            border_bottom_left: s("border_bottom_left", &d.border_bottom_left),
+            border_bottom_right: s("border_bottom_right", &d.border_bottom_right),
+            border_middle_left: s("border_middle_left", &d.border_middle_left),
+            border_middle_right: s("border_middle_right", &d.border_middle_right),
+        }
+    }
+
+    pub fn border_set(&self) -> BorderSet {
+        // BorderSet requires &'static str. Config is loaded once, so leaking the
+        // handful of border strings is harmless and keeps rendering simple.
+        fn leak(s: &str) -> &'static str {
+            Box::leak(s.to_string().into_boxed_str())
+        }
+        BorderSet {
+            top_left: leak(&self.border_top_left),
+            top_right: leak(&self.border_top_right),
+            bottom_left: leak(&self.border_bottom_left),
+            bottom_right: leak(&self.border_bottom_right),
+            vertical_left: leak(&self.border_left),
+            vertical_right: leak(&self.border_right),
+            horizontal_top: leak(&self.border_top),
+            horizontal_bottom: leak(&self.border_bottom),
+        }
+    }
+}
+
+/// A subset of superfile's theme file, with rose-pine as the defaults.
+#[derive(Debug, Clone)]
+pub struct Theme {
+    pub full_screen_fg: String,
+    pub full_screen_bg: String,
+    pub directory_icon_color: String,
+    pub file_panel_fg: String,
+    pub file_panel_bg: String,
+    pub file_panel_border: String,
+    pub file_panel_border_active: String,
+    pub file_panel_top_directory_icon: String,
+    pub file_panel_top_path: String,
+    pub file_panel_item_selected_fg: String,
+    pub file_panel_item_selected_bg: String,
+    pub footer_fg: String,
+    pub footer_bg: String,
+    pub footer_border: String,
+    pub footer_border_active: String,
+    pub sidebar_fg: String,
+    pub sidebar_bg: String,
+    pub sidebar_title: String,
+    pub sidebar_border: String,
+    pub sidebar_border_active: String,
+    pub sidebar_item_selected_fg: String,
+    pub sidebar_item_selected_bg: String,
+    pub sidebar_divider: String,
+    pub modal_fg: String,
+    pub modal_bg: String,
+    pub modal_border_active: String,
+    pub cursor: String,
+    pub correct: String,
+    pub error: String,
+    pub hint: String,
+    pub cancel: String,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            full_screen_fg: "#e0def4".into(),
+            full_screen_bg: "#191724".into(),
+            directory_icon_color: "".into(),
+            file_panel_fg: "#e0def4".into(),
+            file_panel_bg: "#191724".into(),
+            file_panel_border: "#403d52".into(),
+            file_panel_border_active: "#6e6e86".into(),
+            file_panel_top_directory_icon: "#9ccfd8".into(),
+            file_panel_top_path: "#ebbcba".into(),
+            file_panel_item_selected_fg: "#c4a7e7".into(),
+            file_panel_item_selected_bg: "#191724".into(),
+            footer_fg: "#e0def4".into(),
+            footer_bg: "#191724".into(),
+            footer_border: "#403d52".into(),
+            footer_border_active: "#f6c177".into(),
+            sidebar_fg: "#e0def4".into(),
+            sidebar_bg: "#191724".into(),
+            sidebar_title: "#6e6e86".into(),
+            sidebar_border: "#191724".into(),
+            sidebar_border_active: "#c4a7e7".into(),
+            sidebar_item_selected_fg: "#f6c177".into(),
+            sidebar_item_selected_bg: "#191724".into(),
+            sidebar_divider: "#868686".into(),
+            modal_fg: "#e0def4".into(),
+            modal_bg: "#191724".into(),
+            modal_border_active: "#868686".into(),
+            cursor: "#9ccfd8".into(),
+            correct: "#8ec07c".into(),
+            error: "#ff6969".into(),
+            hint: "#31784f".into(),
+            cancel: "#838383".into(),
+        }
+    }
+}
+
+impl Theme {
+    fn from_map(m: &HashMap<String, String>) -> Self {
+        let d = Self::default();
+        let s = |k: &str, fallback: &str| {
+            m.get(k)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        Self {
+            full_screen_fg: s("full_screen_fg", &d.full_screen_fg),
+            full_screen_bg: s("full_screen_bg", &d.full_screen_bg),
+            directory_icon_color: s("directory_icon_color", &d.directory_icon_color),
+            file_panel_fg: s("file_panel_fg", &d.file_panel_fg),
+            file_panel_bg: s("file_panel_bg", &d.file_panel_bg),
+            file_panel_border: s("file_panel_border", &d.file_panel_border),
+            file_panel_border_active: s(
+                "file_panel_border_active",
+                &d.file_panel_border_active,
+            ),
+            file_panel_top_directory_icon: s(
+                "file_panel_top_directory_icon",
+                &d.file_panel_top_directory_icon,
+            ),
+            file_panel_top_path: s("file_panel_top_path", &d.file_panel_top_path),
+            file_panel_item_selected_fg: s(
+                "file_panel_item_selected_fg",
+                &d.file_panel_item_selected_fg,
+            ),
+            file_panel_item_selected_bg: s(
+                "file_panel_item_selected_bg",
+                &d.file_panel_item_selected_bg,
+            ),
+            footer_fg: s("footer_fg", &d.footer_fg),
+            footer_bg: s("footer_bg", &d.footer_bg),
+            footer_border: s("footer_border", &d.footer_border),
+            footer_border_active: s("footer_border_active", &d.footer_border_active),
+            sidebar_fg: s("sidebar_fg", &d.sidebar_fg),
+            sidebar_bg: s("sidebar_bg", &d.sidebar_bg),
+            sidebar_title: s("sidebar_title", &d.sidebar_title),
+            sidebar_border: s("sidebar_border", &d.sidebar_border),
+            sidebar_border_active: s("sidebar_border_active", &d.sidebar_border_active),
+            sidebar_item_selected_fg: s(
+                "sidebar_item_selected_fg",
+                &d.sidebar_item_selected_fg,
+            ),
+            sidebar_item_selected_bg: s(
+                "sidebar_item_selected_bg",
+                &d.sidebar_item_selected_bg,
+            ),
+            sidebar_divider: s("sidebar_divider", &d.sidebar_divider),
+            modal_fg: s("modal_fg", &d.modal_fg),
+            modal_bg: s("modal_bg", &d.modal_bg),
+            modal_border_active: s("modal_border_active", &d.modal_border_active),
+            cursor: s("cursor", &d.cursor),
+            correct: s("correct", &d.correct),
+            error: s("error", &d.error),
+            hint: s("hint", &d.hint),
+            cancel: s("cancel", &d.cancel),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub fg: Color,
+    pub bg: Color,
+    pub panel_fg: Color,
+    pub panel_bg: Color,
+    pub panel_border: Color,
+    pub panel_border_active: Color,
+    pub top_dir_icon: Color,
+    pub top_path: Color,
+    pub item_selected_fg: Color,
+    pub item_selected_bg: Color,
+    pub footer_fg: Color,
+    pub footer_bg: Color,
+    pub footer_border: Color,
+    pub sidebar_fg: Color,
+    pub sidebar_bg: Color,
+    pub sidebar_title: Color,
+    pub sidebar_border: Color,
+    pub sidebar_divider: Color,
+    pub sidebar_sel_fg: Color,
+    pub sidebar_sel_bg: Color,
+    pub modal_fg: Color,
+    pub modal_bg: Color,
+    pub modal_border: Color,
+    pub cursor: Color,
+    pub correct: Color,
+    pub error: Color,
+    pub hint: Color,
+    pub cancel: Color,
+    pub dir_icon: Color,
+}
+
+pub fn parse_color(s: &str, fallback: Color) -> Color {
+    let s = s.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("none") {
+        return fallback;
+    }
+    if s.eq_ignore_ascii_case("transparent") {
+        return Color::Reset;
+    }
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.len() == 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16);
+            let g = u8::from_str_radix(&hex[2..4], 16);
+            let b = u8::from_str_radix(&hex[4..6], 16);
+            if let (Ok(r), Ok(g), Ok(b)) = (r, g, b) {
+                return Color::Rgb(r, g, b);
+            }
+        }
+    }
+    fallback
+}
+
+impl Palette {
+    pub fn from_theme(t: &Theme) -> Self {
+        let c = parse_color;
+        let dir_icon = if t.directory_icon_color.trim().is_empty() {
+            c(&t.cursor, Color::Rgb(156, 207, 216))
+        } else {
+            c(&t.directory_icon_color, Color::Rgb(156, 207, 216))
+        };
+        Self {
+            fg: c(&t.full_screen_fg, Color::Rgb(224, 222, 244)),
+            bg: c(&t.full_screen_bg, Color::Rgb(25, 23, 36)),
+            panel_fg: c(&t.file_panel_fg, Color::Rgb(224, 222, 244)),
+            panel_bg: c(&t.file_panel_bg, Color::Rgb(25, 23, 36)),
+            panel_border: c(&t.file_panel_border, Color::Rgb(64, 61, 82)),
+            panel_border_active: c(&t.file_panel_border_active, Color::Rgb(110, 110, 134)),
+            top_dir_icon: c(&t.file_panel_top_directory_icon, Color::Rgb(156, 207, 216)),
+            top_path: c(&t.file_panel_top_path, Color::Rgb(235, 188, 186)),
+            item_selected_fg: c(&t.file_panel_item_selected_fg, Color::Rgb(196, 167, 231)),
+            item_selected_bg: c(&t.file_panel_item_selected_bg, Color::Rgb(25, 23, 36)),
+            footer_fg: c(&t.footer_fg, Color::Rgb(224, 222, 244)),
+            footer_bg: c(&t.footer_bg, Color::Rgb(25, 23, 36)),
+            footer_border: c(&t.footer_border, Color::Rgb(64, 61, 82)),
+            sidebar_fg: c(&t.sidebar_fg, Color::Rgb(224, 222, 244)),
+            sidebar_bg: c(&t.sidebar_bg, Color::Rgb(25, 23, 36)),
+            sidebar_title: c(&t.sidebar_title, Color::Rgb(110, 110, 134)),
+            sidebar_border: c(&t.sidebar_border, Color::Rgb(25, 23, 36)),
+            sidebar_divider: c(&t.sidebar_divider, Color::Rgb(134, 134, 134)),
+            sidebar_sel_fg: c(&t.sidebar_item_selected_fg, Color::Rgb(246, 193, 119)),
+            sidebar_sel_bg: c(&t.sidebar_item_selected_bg, Color::Rgb(25, 23, 36)),
+            modal_fg: c(&t.modal_fg, Color::Rgb(224, 222, 244)),
+            modal_bg: c(&t.modal_bg, Color::Rgb(25, 23, 36)),
+            modal_border: c(&t.modal_border_active, Color::Rgb(134, 134, 134)),
+            cursor: c(&t.cursor, Color::Rgb(156, 207, 216)),
+            correct: c(&t.correct, Color::Rgb(142, 192, 124)),
+            error: c(&t.error, Color::Rgb(255, 105, 105)),
+            hint: c(&t.hint, Color::Rgb(49, 120, 79)),
+            cancel: c(&t.cancel, Color::Rgb(131, 131, 131)),
+            dir_icon,
+        }
+    }
+}
+
+pub struct LoadedConfig {
+    pub config: Config,
+    pub theme: Theme,
+}
+
+/// Minimal TOML reader for the flat `key = value` shape superfile uses.
+/// Supports comments, double-quoted strings with escapes, and single-quoted
+/// literal strings. Tables/arrays/inline values are ignored because no
+/// supported key uses them.
+fn parse_simple(src: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for raw in src.lines() {
+        let line = strip_comment(raw);
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = value.trim();
+        let value = match value.chars().next() {
+            Some('"') | Some('\'') => unquote(value).unwrap_or_default(),
+            _ => value.to_string(),
+        };
+        out.insert(key.to_string(), value);
+    }
+    out
+}
+
+fn strip_comment(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in line.chars() {
+        match quote {
+            Some(q) => {
+                out.push(ch);
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' && q == '"' {
+                    escaped = true;
+                } else if ch == q {
+                    quote = None;
+                }
+            }
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                out.push(ch);
+            }
+            None if ch == '#' => break,
+            None => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unquote(value: &str) -> Option<String> {
+    let quote = value.chars().next()?;
+    let rest = value.strip_prefix(quote)?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        if c == quote {
+            return Some(out);
+        }
+        if c == '\\' && quote == '"' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => break,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+pub fn load() -> LoadedConfig {
+    let dir = config_dir();
+    let config_src = std::fs::read_to_string(dir.join("config.toml")).unwrap_or_default();
+    let config = Config::from_map(&parse_simple(&config_src));
+
+    let theme_name = if config.theme.trim().is_empty() {
+        "rose-pine"
+    } else {
+        config.theme.trim()
+    };
+    let theme_src =
+        std::fs::read_to_string(dir.join("theme").join(format!("{theme_name}.toml")))
+            .unwrap_or_default();
+    let theme = Theme::from_map(&parse_simple(&theme_src));
+
+    LoadedConfig { config, theme }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_flat_toml_values() {
+        let src = r#"
+theme = "rose-pine"      # inline comment
+sidebar_width = 20
+border_top = '─'
+hash = '#not-a-comment'
+quoted = "a # b"
+"#;
+        let m = parse_simple(src);
+        assert_eq!(m.get("theme").unwrap(), "rose-pine");
+        assert_eq!(m.get("sidebar_width").unwrap(), "20");
+        assert_eq!(m.get("border_top").unwrap(), "─");
+        assert_eq!(m.get("hash").unwrap(), "#not-a-comment");
+        assert_eq!(m.get("quoted").unwrap(), "a # b");
+    }
+
+    #[test]
+    fn missing_keys_fall_back_to_defaults() {
+        let c = Config::from_map(&parse_simple("theme = \"rose-pine\""));
+        assert_eq!(c.sidebar_width, 20);
+        assert_eq!(c.border_top, "─");
+        let t = Theme::from_map(&parse_simple("cursor = \"#112233\""));
+        assert_eq!(t.cursor, "#112233");
+        assert_eq!(t.correct, "#8ec07c");
+    }
+}
