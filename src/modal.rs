@@ -35,13 +35,6 @@ impl Modal {
             Modal::Find(f) => f.handle_key(key),
         }
     }
-
-    pub fn clamp_offset(&mut self, visible: usize) {
-        match self {
-            Modal::Zoxide(z) => z.clamp_offset(visible),
-            Modal::Find(f) => f.clamp_offset(visible),
-        }
-    }
 }
 
 fn move_cursor(cursor: &mut usize, len: usize, forward: bool) {

@@ -14,7 +14,6 @@ pub struct Entry {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub mode: u32,
-    pub readonly: bool,
 }
 
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
@@ -35,7 +34,7 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
         let meta = fs::metadata(&path).ok().or(link_meta);
-        let (is_dir, size, modified, mode, readonly) = match meta {
+        let (is_dir, size, modified, mode) = match meta {
             Some(m) => {
                 let mode = {
                     #[cfg(unix)]
@@ -48,15 +47,9 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
                         0
                     }
                 };
-                (
-                    m.is_dir(),
-                    m.len(),
-                    m.modified().ok(),
-                    mode,
-                    m.permissions().readonly(),
-                )
+                (m.is_dir(), m.len(), m.modified().ok(), mode)
             }
-            None => (false, 0, None, 0, false),
+            None => (false, 0, None, 0),
         };
         out.push(Entry {
             name,
@@ -66,7 +59,6 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
             size,
             modified,
             mode,
-            readonly,
         });
     }
     out.sort_by(|a, b| {

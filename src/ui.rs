@@ -86,8 +86,42 @@ fn str_width(s: &str) -> usize {
     s.width()
 }
 
-fn truncate_end(s: &str, width: usize) -> String {
-    if width == 0 {
+fn highlight_name(
+    name: &str,
+    query: &str,
+    base: Style,
+    hi: Style,
+) -> Vec<Span<'static>> {
+    let chars: Vec<char> = name.chars().collect();
+    let lower: Vec<char> = name.to_lowercase().chars().collect();
+    let q: Vec<char> = query.to_lowercase().chars().collect();
+    if q.is_empty() || lower.len() != chars.len() {
+        return vec![Span::styled(name.to_string(), base)];
+    }
+    let is_match = |i: usize| i + q.len() <= lower.len() && lower[i..i + q.len()] == q[..];
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if is_match(i) {
+            let end = i + q.len();
+            spans.push(Span::styled(chars[i..end].iter().collect::<String>(), hi));
+            i = end;
+        } else {
+            let start = i;
+            i += 1;
+            while i < chars.len() && !is_match(i) {
+                i += 1;
+            }
+            spans.push(Span::styled(
+                chars[start..i].iter().collect::<String>(),
+                base,
+            ));
+        }
+    }
+    spans
+}
+
+fn truncate_end(s: &str, width: usize) -> String {    if width == 0 {
         return String::new();
     }
     if str_width(s) <= width {
@@ -266,15 +300,22 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
                     .add_modifier(Modifier::BOLD);
             }
             let name_width = inner.width.saturating_sub(4) as usize;
-            lines.push(Line::from(vec![
+            let mut spans = vec![
                 Span::raw(" "),
                 Span::styled(
                     icon,
                     Style::default().fg(icon_color).bg(style.bg.unwrap_or(pal.panel_bg)),
                 ),
                 Span::raw(" "),
-                Span::styled(truncate_end(&entry.name, name_width), style),
-            ]));
+            ];
+            match &app.search_query {
+                Some(q) if !q.is_empty() => {
+                    let hi = style.fg(pal.sidebar_sel_fg).add_modifier(Modifier::BOLD);
+                    spans.extend(highlight_name(&entry.name, q, style, hi));
+                }
+                _ => spans.push(Span::styled(truncate_end(&entry.name, name_width), style)),
+            }
+            lines.push(Line::from(spans));
         }
         frame.render_widget(
             Paragraph::new(lines).style(Style::default().bg(pal.panel_bg)),
@@ -374,6 +415,9 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
         inner
     };
     let width = content.width.saturating_sub(1) as usize;
+    app.preview_view_height = content.height as usize;
+    let offset = app.preview_offset;
+    let height = content.height as usize;
     let mut lines: Vec<Line> = Vec::new();
     match &app.preview.kind {
         PreviewKind::None => {
@@ -383,7 +427,7 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
             )));
         }
         PreviewKind::Text(text) => {
-            for line in text.iter().take(content.height as usize) {
+            for line in text.iter().skip(offset).take(height) {
                 lines.push(Line::from(Span::styled(
                     format!(" {}", truncate_end(line, width)),
                     Style::default().fg(pal.panel_fg),
@@ -391,7 +435,7 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         }
         PreviewKind::Info(info) => {
-            for line in info.iter().take(content.height as usize) {
+            for line in info.iter().skip(offset).take(height) {
                 lines.push(Line::from(Span::styled(
                     format!(" {}", truncate_end(line, width)),
                     Style::default().fg(pal.footer_fg),
@@ -399,7 +443,7 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         }
         PreviewKind::Image(text) => {
-            for line in text.lines().take(content.height as usize) {
+            for line in text.lines().skip(offset).take(height) {
                 lines.push(Line::from(Span::styled(
                     format!(" \u{f03e} {}", truncate_end(line, width.saturating_sub(2))),
                     Style::default().fg(pal.top_dir_icon),
@@ -407,7 +451,7 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         }
         PreviewKind::Dir(entries) => {
-            for entry in entries.iter().take(content.height as usize) {
+            for entry in entries.iter().skip(offset).take(height) {
                 let (icon, color) = icon_for(entry, app);
                 lines.push(Line::from(vec![
                     Span::raw(" "),
@@ -662,18 +706,12 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let input_y = inner.y;
-    let mut query = String::new();
-    let mut input_prefix_w = 0usize;
-    let placeholder;
-    match app.modal.as_ref() {
+    let (query, input_prefix_w, spans) = match app.modal.as_ref() {
         Some(Modal::Zoxide(z)) => {
-            query = z.query.clone();
-            input_prefix_w = 1;
-            placeholder = "Type to filter...";
             let mut spans = vec![Span::raw(" ")];
             if z.query.is_empty() {
                 spans.push(Span::styled(
-                    placeholder.to_string(),
+                    "Type to filter...".to_string(),
                     Style::default().fg(pal.cancel),
                 ));
             } else {
@@ -682,27 +720,16 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
                     Style::default().fg(pal.modal_fg),
                 ));
             }
-            frame.render_widget(
-                Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.modal_bg)),
-                Rect {
-                    x: inner.x,
-                    y: input_y,
-                    width: inner.width,
-                    height: 1,
-                },
-            );
+            (z.query.clone(), 1usize, spans)
         }
         Some(Modal::Find(f)) => {
-            query = f.query.clone();
-            input_prefix_w = 5;
-            placeholder = "Type something";
             let mut spans = vec![Span::styled(
                 " (/) ",
                 Style::default().fg(pal.modal_border),
             )];
             if f.query.is_empty() {
                 spans.push(Span::styled(
-                    placeholder.to_string(),
+                    "Type something".to_string(),
                     Style::default().fg(pal.cancel),
                 ));
             } else {
@@ -711,18 +738,19 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
                     Style::default().fg(pal.modal_fg),
                 ));
             }
-            frame.render_widget(
-                Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.modal_bg)),
-                Rect {
-                    x: inner.x,
-                    y: input_y,
-                    width: inner.width,
-                    height: 1,
-                },
-            );
+            (f.query.clone(), 5usize, spans)
         }
         None => return,
-    }
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.modal_bg)),
+        Rect {
+            x: inner.x,
+            y: input_y,
+            width: inner.width,
+            height: 1,
+        },
+    );
     let qw = str_width(&query).min(inner.width.saturating_sub(input_prefix_w as u16 + 1) as usize);
     let cursor_x = inner
         .x

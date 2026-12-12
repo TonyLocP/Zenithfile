@@ -25,6 +25,9 @@ symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
 | --- | --- |
 | `h j k l` | parent / down / up / enter |
 | counts, `gg`, `G` | jump around |
+| `ctrl+d/u`, `ctrl+f/b` | half-page / full-page |
+| `ctrl+o`, `ctrl+i` | jump back / forward through directory history (`ctrl+n` also forward) |
+| `ctrl+e`, `ctrl+y` | scroll the preview |
 | `v` | visual mode |
 | `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, … |
 | `p` | paste (copy or move) |

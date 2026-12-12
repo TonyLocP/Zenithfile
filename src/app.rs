@@ -1,4 +1,4 @@
-use crate::config::{self, Config, Palette, Theme};
+use crate::config::{self, Config, Palette};
 use crate::fs::{self, Entry, TrashItem};
 use crate::modal::Modal;
 use crate::vim::{Action, Mode, Motion, Vim};
@@ -219,7 +219,6 @@ fn disk_rows() -> Vec<(String, PathBuf)> {
 }
 
 pub struct Preview {
-    pub title: String,
     pub kind: PreviewKind,
 }
 
@@ -234,7 +233,6 @@ pub enum PreviewKind {
 impl Preview {
     fn none() -> Self {
         Self {
-            title: String::new(),
             kind: PreviewKind::None,
         }
     }
@@ -262,7 +260,6 @@ pub struct Message {
 
 pub struct App {
     pub cfg: Config,
-    pub theme: Theme,
     pub palette: Palette,
     pub border: BorderSet,
     pub vim: Vim,
@@ -270,6 +267,8 @@ pub struct App {
     pub preview: Preview,
     pub preview_path: Option<PathBuf>,
     pub preview_open: bool,
+    pub preview_offset: usize,
+    pub preview_view_height: usize,
     pub show_hidden: bool,
     pub sidebar: Sidebar,
     pub focus_sidebar: bool,
@@ -282,6 +281,9 @@ pub struct App {
     pub search_query: Option<String>,
     pub search_origin: Option<usize>,
     pub visual_anchor: Option<usize>,
+    pub history: Vec<PathBuf>,
+    pub history_index: usize,
+    suppress_history: bool,
     pub should_quit: bool,
 }
 
@@ -294,17 +296,19 @@ impl App {
         let cwd = cwd.canonicalize().unwrap_or(cwd);
         let show_hidden = false;
         let panel = Panel::new(cwd, show_hidden);
+        let panel_cwd = panel.cwd.clone();
         let sidebar = Sidebar::build();
         let mut app = Self {
             preview_open: loaded.config.default_open_file_preview,
             cfg: loaded.config,
-            theme: loaded.theme,
             palette,
             border,
             vim: Vim::new(),
             panel,
             preview: Preview::none(),
             preview_path: None,
+            preview_offset: 0,
+            preview_view_height: 0,
             show_hidden,
             sidebar,
             focus_sidebar: false,
@@ -317,6 +321,9 @@ impl App {
             search_query: None,
             search_origin: None,
             visual_anchor: None,
+            history: vec![panel_cwd.clone()],
+            history_index: 0,
+            suppress_history: false,
             should_quit: false,
         };
         app.refresh_preview();
@@ -475,6 +482,9 @@ impl App {
             }
             Action::Paste => self.paste(),
             Action::Undo => self.undo(),
+            Action::PreviewScroll(delta) => self.scroll_preview(delta),
+            Action::HistoryBack => self.history_move(true),
+            Action::HistoryForward => self.history_move(false),
             Action::SearchStart => {
                 self.search_origin = Some(self.panel.cursor);
                 self.search_query = None;
@@ -564,6 +574,8 @@ impl App {
             Motion::Bottom => (self.panel.offset + self.panel.view_height.saturating_sub(1)).min(len - 1),
             Motion::HalfUp => cursor.saturating_sub(half * n),
             Motion::HalfDown => (cursor + half * n).min(len - 1),
+            Motion::PageUp => cursor.saturating_sub(self.panel.view_height.max(1) * n),
+            Motion::PageDown => (cursor + self.panel.view_height.max(1) * n).min(len - 1),
         };
         self.set_cursor(target);
     }
@@ -589,6 +601,41 @@ impl App {
         self.refresh_preview();
     }
 
+    fn history_move(&mut self, back: bool) {
+        let mut idx = self.history_index;
+        if back {
+            if idx == 0 {
+                self.info("no older directory");
+                return;
+            }
+            idx -= 1;
+            while !self.history[idx].is_dir() {
+                if idx == 0 {
+                    self.error("older directory no longer exists");
+                    return;
+                }
+                idx -= 1;
+            }
+        } else {
+            if idx + 1 >= self.history.len() {
+                self.info("no newer directory");
+                return;
+            }
+            idx += 1;
+            while !self.history[idx].is_dir() {
+                idx += 1;
+                if idx >= self.history.len() {
+                    self.error("newer directory no longer exists");
+                    return;
+                }
+            }
+        }
+        self.history_index = idx;
+        let target = self.history[idx].clone();
+        self.suppress_history = true;
+        self.goto_path(target, None);
+    }
+
     fn goto_path(&mut self, path: PathBuf, select: Option<&str>) {
         let path = if path.is_file() {
             path.parent()
@@ -603,6 +650,14 @@ impl App {
             return;
         }
         self.panel.cwd = path;
+        if !self.suppress_history {
+            self.history.truncate(self.history_index + 1);
+            if self.history.last() != Some(&self.panel.cwd) {
+                self.history.push(self.panel.cwd.clone());
+                self.history_index = self.history.len() - 1;
+            }
+        }
+        self.suppress_history = false;
         self.panel.cursor = 0;
         self.panel.offset = 0;
         self.panel.selected.clear();
@@ -920,7 +975,7 @@ impl App {
                 self.info(cwd);
             }
             "help" => {
-                self.info("hjkl move · gg/G · v visual · y/d/p · x cut · u undo · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · u undo · ctrl+e/y preview · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
             }
             _ => self.error(format!("unknown command: {name}")),
         }
@@ -1017,8 +1072,28 @@ impl App {
         }
     }
 
-    fn refresh_preview(&mut self) {
-        let Some(entry) = self.panel.current().cloned() else {
+    fn preview_line_count(&self) -> usize {
+        match &self.preview.kind {
+            PreviewKind::None => 1,
+            PreviewKind::Text(v) => v.len(),
+            PreviewKind::Dir(v) => v.len().max(1),
+            PreviewKind::Info(v) => v.len(),
+            PreviewKind::Image(s) => s.lines().count(),
+        }
+    }
+
+    fn scroll_preview(&mut self, delta: i32) {
+        if !self.preview_open {
+            return;
+        }
+        let total = self.preview_line_count();
+        let view = self.preview_view_height.max(1);
+        let max = total.saturating_sub(view) as i32;
+        let next = (self.preview_offset as i32 + delta).clamp(0, max);
+        self.preview_offset = next as usize;
+    }
+
+    fn refresh_preview(&mut self) {        let Some(entry) = self.panel.current().cloned() else {
             self.preview = Preview::none();
             self.preview_path = None;
             return;
@@ -1027,10 +1102,10 @@ impl App {
             return;
         }
         self.preview_path = Some(entry.path.clone());
+        self.preview_offset = 0;
         if entry.is_dir {
             let entries = fs::list_dir(&entry.path, self.show_hidden).unwrap_or_default();
             self.preview = Preview {
-                title: entry.name.clone(),
                 kind: PreviewKind::Dir(entries),
             };
             return;
@@ -1046,7 +1121,6 @@ impl App {
         ];
         if image_exts.contains(&ext.as_str()) {
             self.preview = Preview {
-                title: entry.name.clone(),
                 kind: PreviewKind::Image(format!(
                     "{} image\n{}",
                     ext.to_uppercase(),
@@ -1077,13 +1151,11 @@ impl App {
                     .map(|l| l.replace('\t', "    "))
                     .collect();
                 self.preview = Preview {
-                    title: entry.name.clone(),
                     kind: PreviewKind::Text(lines),
                 };
             }
             _ => {
                 self.preview = Preview {
-                    title: entry.name.clone(),
                     kind: PreviewKind::Info(info.lines().map(|s| s.to_string()).collect()),
                 };
             }

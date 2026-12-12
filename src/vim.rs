@@ -30,6 +30,8 @@ pub enum Motion {
     Bottom,
     HalfUp,
     HalfDown,
+    PageUp,
+    PageDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,9 @@ pub enum Action {
     Cut(u32, bool),
     Paste,
     Undo,
+    HistoryBack,
+    HistoryForward,
+    PreviewScroll(i32),
     SearchStart,
     SearchCommit(String),
     SearchCancel,
@@ -100,6 +105,9 @@ pub struct Vim {
     awaiting_register: bool,
     mark: Option<MarkPending>,
     pub register: Option<char>,
+    command_history: Vec<String>,
+    search_history: Vec<String>,
+    history_index: Option<usize>,
 }
 
 impl Default for Vim {
@@ -120,6 +128,9 @@ impl Vim {
             awaiting_register: false,
             mark: None,
             register: None,
+            command_history: Vec::new(),
+            search_history: Vec::new(),
+            history_index: None,
         }
     }
 
@@ -128,6 +139,11 @@ impl Vim {
         self.input_fresh = !prefill.is_empty();
         self.input = prefill;
         self.reset_pending();
+        self.history_index = match mode {
+            Mode::Command => Some(self.command_history.len()),
+            Mode::Search => Some(self.search_history.len()),
+            _ => None,
+        };
     }
 
     pub fn pending_display(&self) -> String {
@@ -222,6 +238,12 @@ impl Vim {
             return match key.code {
                 KeyCode::Char('d') => Action::Move(Motion::HalfDown, n),
                 KeyCode::Char('u') => Action::Move(Motion::HalfUp, n),
+                KeyCode::Char('f') => Action::Move(Motion::PageDown, n),
+                KeyCode::Char('b') => Action::Move(Motion::PageUp, n),
+                KeyCode::Char('e') => Action::PreviewScroll(n as i32),
+                KeyCode::Char('y') => Action::PreviewScroll(-(n as i32)),
+                KeyCode::Char('o') => Action::HistoryBack,
+                KeyCode::Char('i') | KeyCode::Char('n') => Action::HistoryForward,
                 KeyCode::Char('j') => Action::Move(Motion::Down, 1),
                 KeyCode::Char('k') => Action::Move(Motion::Up, 1),
                 KeyCode::Char('c') => Action::Quit,
@@ -399,13 +421,28 @@ impl Vim {
             self.input.clear();
             self.input_fresh = false;
             return match mode {
-                Mode::Command => Action::CommandCommit(text),
-                Mode::Search => Action::SearchCommit(text),
+                Mode::Command => {
+                    let text = text.trim().to_string();
+                    if !text.is_empty() && self.command_history.last() != Some(&text) {
+                        self.command_history.push(text.clone());
+                    }
+                    Action::CommandCommit(text)
+                }
+                Mode::Search => {
+                    if !text.is_empty() && self.search_history.last() != Some(&text) {
+                        self.search_history.push(text.clone());
+                    }
+                    Action::SearchCommit(text)
+                }
                 Mode::Rename => Action::RenameCommit(text),
                 _ => Action::Nop,
-            };
-        }
-        if ctrl {
+            }
+        } else if matches!(key.code, KeyCode::Up | KeyCode::Down)
+            && matches!(self.mode, Mode::Command | Mode::Search)
+        {
+            self.recall_history(key.code == KeyCode::Up);
+            return Action::Nop;
+        } else if ctrl {
             match key.code {
                 KeyCode::Char('u') => {
                     self.input.clear();
@@ -455,6 +492,37 @@ impl Vim {
         }
         Action::Nop
     }
+
+    fn recall_history(&mut self, up: bool) {
+        let (new_index, text) = {
+            let list = match self.mode {
+                Mode::Command => &self.command_history,
+                Mode::Search => &self.search_history,
+                _ => return,
+            };
+            if list.is_empty() {
+                return;
+            }
+            let len = list.len();
+            let mut index = self.history_index.unwrap_or(len);
+            if up {
+                index = index.saturating_sub(1);
+            } else if index < len {
+                index += 1;
+            }
+            (
+                index,
+                if index < len {
+                    Some(list[index].clone())
+                } else {
+                    None
+                },
+            )
+        };
+        self.history_index = Some(new_index);
+        self.input = text.unwrap_or_default();
+        self.input_fresh = false;
+    }
 }
 
 #[cfg(test)]
@@ -477,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn gg_and_G() {
+    fn gg_and_g() {
         let mut vim = Vim::new();
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('g')), Action::Move(Motion::Top, 1));
