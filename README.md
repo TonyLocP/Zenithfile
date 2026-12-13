@@ -37,7 +37,7 @@ Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
 | `v` | visual mode |
 | `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, … |
 | `p` | paste (copy or move) |
-| `u` | undo |
+| `u`, `ctrl+r` | undo, redo |
 | `/`, `n`, `N` | search |
 | `:` | command line (`:cd`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
 | `o`, `R` | cycle sort key, reverse sort |

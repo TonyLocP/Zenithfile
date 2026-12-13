@@ -255,10 +255,10 @@ pub struct Register {
 
 pub enum UndoOp {
     Trash(Vec<TrashItem>),
-    Copy(Vec<PathBuf>),
+    Copy(Vec<(PathBuf, PathBuf)>),
     Move(Vec<(PathBuf, PathBuf)>),
     Rename { from: PathBuf, to: PathBuf },
-    Create(PathBuf),
+    Create { path: PathBuf, is_dir: bool },
 }
 
 pub struct Message {
@@ -288,6 +288,7 @@ pub struct App {
     pub unnamed: Option<Register>,
     pub marks: HashMap<char, PathBuf>,
     pub undo: Vec<UndoOp>,
+    pub redo: Vec<UndoOp>,
     pub message: Option<Message>,
     pub search_query: Option<String>,
     pub search_origin: Option<usize>,
@@ -330,6 +331,7 @@ impl App {
             unnamed: None,
             marks: HashMap::new(),
             undo: Vec::new(),
+            redo: Vec::new(),
             message: None,
             search_query: None,
             search_origin: None,
@@ -525,6 +527,7 @@ impl App {
             }
             Action::Paste => self.paste(),
             Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
             Action::PreviewScroll(delta) => self.scroll_preview(delta),
             Action::HistoryBack => self.history_move(true),
             Action::HistoryForward => self.history_move(false),
@@ -779,7 +782,7 @@ impl App {
                     self.panel.selected.remove(p);
                 }
                 let count = items.len();
-                self.undo.push(UndoOp::Trash(items));
+                self.push_undo(UndoOp::Trash(items));
                 self.visual_anchor = None;
                 self.reload_panel(None);
                 self.info(format!("moved {} item(s) to trash (u to undo)", count));
@@ -841,7 +844,7 @@ impl App {
             match fs::move_paths(&paths, &cwd) {
                 Ok(moved) if !moved.is_empty() => {
                     let n = moved.len();
-                    self.undo.push(UndoOp::Move(moved));
+                    self.push_undo(UndoOp::Move(moved));
                     self.reload_panel(None);
                     self.info(format!("moved {} item(s)", n));
                 }
@@ -852,7 +855,7 @@ impl App {
             match fs::copy_paths(&paths, &cwd) {
                 Ok(created) if !created.is_empty() => {
                     let n = created.len();
-                    self.undo.push(UndoOp::Copy(created));
+                    self.push_undo(UndoOp::Copy(created));
                     self.reload_panel(None);
                     self.info(format!("copied {} item(s)", n));
                 }
@@ -860,6 +863,11 @@ impl App {
                 Err(e) => self.error(format!("copy failed: {e}")),
             }
         }
+    }
+
+    fn push_undo(&mut self, op: UndoOp) {
+        self.undo.push(op);
+        self.redo.clear();
     }
 
     fn undo(&mut self) {
@@ -877,47 +885,158 @@ impl App {
                         Err(e) => last_err = Some(e),
                     }
                 }
+                self.redo.push(UndoOp::Trash(items));
                 self.reload_panel(None);
                 if let Some(e) = last_err {
                     self.error(format!("restored {} item(s), last error: {}", restored, e));
                 } else {
-                    self.info(format!("restored {} item(s)", restored));
+                    self.info(format!("restored {} item(s) (ctrl+r to redo)", restored));
                 }
             }
-            UndoOp::Copy(paths) => {
+            UndoOp::Copy(pairs) => {
                 let mut removed = 0;
-                for p in &paths {
-                    if fs::remove_created(p).is_ok() {
+                for (_, dest) in &pairs {
+                    if fs::remove_created(dest).is_ok() {
                         removed += 1;
                     }
                 }
+                self.redo.push(UndoOp::Copy(pairs));
                 self.reload_panel(None);
                 self.info(format!("removed {} copied item(s)", removed));
             }
             UndoOp::Move(pairs) => {
                 let mut moved = 0;
                 for (from, to) in &pairs {
-                    if fs::move_path(to, from).is_ok() {
+                    if !from.exists() && fs::move_path(to, from).is_ok() {
                         moved += 1;
                     }
                 }
+                self.redo.push(UndoOp::Move(pairs));
                 self.reload_panel(None);
                 self.info(format!("moved {} item(s) back", moved));
+            }
+            UndoOp::Rename { from, to } if from.exists() => {
+                self.undo.push(UndoOp::Rename { from, to });
+                self.error("cannot undo rename: the original name is taken");
             }
             UndoOp::Rename { from, to } => match std::fs::rename(&to, &from) {
                 Ok(()) => {
                     let name = from
                         .file_name()
                         .map(|s| s.to_string_lossy().to_string());
+                    self.redo.push(UndoOp::Rename { from, to });
                     self.reload_panel(name.as_deref());
                     self.info("rename undone");
                 }
-                Err(e) => self.error(format!("undo rename failed: {e}")),
+                Err(e) => {
+                    self.undo.push(UndoOp::Rename { from, to });
+                    self.error(format!("undo rename failed: {e}"));
+                }
             },
-            UndoOp::Create(path) => {
+            UndoOp::Create { path, is_dir } => {
                 let _ = fs::remove_created(&path);
+                self.redo.push(UndoOp::Create { path, is_dir });
                 self.reload_panel(None);
                 self.info("removed created item");
+            }
+        }
+    }
+
+    fn redo(&mut self) {
+        let Some(op) = self.redo.pop() else {
+            self.error("nothing to redo");
+            return;
+        };
+        match op {
+            UndoOp::Trash(items) => {
+                let paths: Vec<PathBuf> = items
+                    .iter()
+                    .map(|item| item.original.clone())
+                    .filter(|path| path.exists())
+                    .collect();
+                match fs::trash_paths(&paths) {
+                    Ok(new_items) if !new_items.is_empty() => {
+                        let count = new_items.len();
+                        self.undo.push(UndoOp::Trash(new_items));
+                        self.reload_panel(None);
+                        self.info(format!("trashed {} item(s) again", count));
+                    }
+                    Ok(_) => self.error("nothing left to trash"),
+                    Err(e) => {
+                        self.redo.push(UndoOp::Trash(items));
+                        self.error(format!("redo trash failed: {e}"));
+                    }
+                }
+            }
+            UndoOp::Copy(pairs) => {
+                let mut copied = 0;
+                let mut last_err = None;
+                for (src, dest) in &pairs {
+                    if dest.exists() {
+                        continue;
+                    }
+                    match fs::copy_to(src, dest) {
+                        Ok(()) => copied += 1,
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                self.undo.push(UndoOp::Copy(pairs));
+                self.reload_panel(None);
+                if let Some(e) = last_err {
+                    self.error(format!("copied {} item(s), last error: {}", copied, e));
+                } else {
+                    self.info(format!("copied {} item(s) again", copied));
+                }
+            }
+            UndoOp::Move(pairs) => {
+                let mut moved = 0;
+                for (from, to) in &pairs {
+                    if !to.exists() && fs::move_path(from, to).is_ok() {
+                        moved += 1;
+                    }
+                }
+                self.undo.push(UndoOp::Move(pairs));
+                self.reload_panel(None);
+                self.info(format!("moved {} item(s) again", moved));
+            }
+            UndoOp::Rename { from, to } if to.exists() => {
+                self.redo.push(UndoOp::Rename { from, to });
+                self.error("cannot redo rename: the new name is taken");
+            }
+            UndoOp::Rename { from, to } => match std::fs::rename(&from, &to) {
+                Ok(()) => {
+                    let name = to.file_name().map(|s| s.to_string_lossy().to_string());
+                    self.undo.push(UndoOp::Rename { from, to });
+                    self.reload_panel(name.as_deref());
+                    self.info("rename redone");
+                }
+                Err(e) => {
+                    self.redo.push(UndoOp::Rename { from, to });
+                    self.error(format!("redo rename failed: {e}"));
+                }
+            },
+            UndoOp::Create { path, is_dir } => {
+                let result = if is_dir {
+                    std::fs::create_dir(&path)
+                } else {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .map(|_| ())
+                };
+                match result {
+                    Ok(()) => {
+                        let name = path.file_name().map(|s| s.to_string_lossy().to_string());
+                        self.undo.push(UndoOp::Create { path, is_dir });
+                        self.reload_panel(name.as_deref());
+                        self.info("created item again");
+                    }
+                    Err(e) => {
+                        self.redo.push(UndoOp::Create { path, is_dir });
+                        self.error(format!("redo create failed: {e}"));
+                    }
+                }
             }
         }
     }
@@ -941,7 +1060,7 @@ impl App {
         }
         match std::fs::rename(&entry.path, &to) {
             Ok(()) => {
-                self.undo.push(UndoOp::Rename {
+                self.push_undo(UndoOp::Rename {
                     from: entry.path,
                     to: to.clone(),
                 });
@@ -1014,7 +1133,10 @@ impl App {
                 };
                 match result {
                     Ok(path) => {
-                        self.undo.push(UndoOp::Create(path));
+                        self.push_undo(UndoOp::Create {
+                            path,
+                            is_dir: name == "mkdir",
+                        });
                         self.reload_panel(Some(&rest));
                         self.info(format!("created {}", rest));
                     }
@@ -1053,7 +1175,7 @@ impl App {
             }
             "sort" => self.command_sort(&rest),
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · u undo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
             }
             _ => self.error(format!("unknown command: {name}")),
         }

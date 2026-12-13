@@ -319,6 +319,17 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Copy a single path to an exact destination, creating parent directories only
+/// when the caller created them. Used to redo a paste.
+pub fn copy_to(src: &Path, dst: &Path) -> io::Result<()> {
+    if src.is_dir() {
+        copy_dir_recursive(src, dst)
+    } else {
+        fs::copy(src, dst)?;
+        Ok(())
+    }
+}
+
 pub fn trash_paths(paths: &[PathBuf]) -> io::Result<Vec<TrashItem>> {
     let base = home_dir().join(".local/share/Trash");
     fs::create_dir_all(base.join("files"))?;
@@ -369,8 +380,8 @@ pub fn restore_item(item: &TrashItem) -> io::Result<()> {
     Ok(())
 }
 
-/// Copy paths into `dest_dir`, returning the created paths.
-pub fn copy_paths(paths: &[PathBuf], dest_dir: &Path) -> io::Result<Vec<PathBuf>> {
+/// Copy paths into `dest_dir`, returning (source, created) pairs.
+pub fn copy_paths(paths: &[PathBuf], dest_dir: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
     let mut created = Vec::new();
     for src in paths {
         if !src.exists() {
@@ -387,12 +398,8 @@ pub fn copy_paths(paths: &[PathBuf], dest_dir: &Path) -> io::Result<Vec<PathBuf>
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "unnamed".to_string());
         let dest = unique_dest(dest_dir, &name);
-        if src.is_dir() {
-            copy_dir_recursive(src, &dest)?;
-        } else {
-            fs::copy(src, &dest)?;
-        }
-        created.push(dest);
+        copy_to(src, &dest)?;
+        created.push((src.clone(), dest));
     }
     Ok(created)
 }
