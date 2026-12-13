@@ -7,7 +7,7 @@ use ratatui::symbols::border::Set as BorderSet;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub struct Panel {
     pub cwd: PathBuf,
@@ -17,6 +17,8 @@ pub struct Panel {
     pub view_height: usize,
     pub selected: HashSet<PathBuf>,
     pub error: Option<String>,
+    pub sort: fs::SortKey,
+    pub reverse: bool,
 }
 
 impl Panel {
@@ -29,6 +31,8 @@ impl Panel {
             view_height: 20,
             selected: HashSet::new(),
             error: None,
+            sort: fs::SortKey::Name,
+            reverse: false,
         };
         p.reload(show_hidden, None);
         p
@@ -40,7 +44,8 @@ impl Panel {
 
     fn reload(&mut self, show_hidden: bool, select: Option<&str>) {
         match fs::list_dir(&self.cwd, show_hidden) {
-            Ok(entries) => {
+            Ok(mut entries) => {
+                fs::sort_entries(&mut entries, self.sort, self.reverse);
                 self.entries = entries;
                 self.error = None;
                 if let Some(name) = select {
@@ -582,6 +587,13 @@ impl App {
                 self.preview_open = !self.preview_open;
                 self.image_art_key = None;
             }
+            Action::SortCycle => {
+                let key = self.panel.sort.next();
+                self.set_sort(key, self.panel.reverse);
+            }
+            Action::SortReverse => {
+                self.set_sort(self.panel.sort, !self.panel.reverse);
+            }
             Action::ToggleHidden => {
                 self.show_hidden = !self.show_hidden;
                 self.info(if self.show_hidden {
@@ -940,6 +952,29 @@ impl App {
         }
     }
 
+    fn set_sort(&mut self, key: fs::SortKey, reverse: bool) {
+        let current = self.panel.current().map(|e| e.name.clone());
+        self.panel.sort = key;
+        self.panel.reverse = reverse;
+        self.reload_panel(current.as_deref());
+        self.info(format!(
+            "sort: {}{}",
+            key.label(),
+            if reverse { " (reverse)" } else { "" }
+        ));
+    }
+
+    fn command_sort(&mut self, arg: &str) {
+        let arg = arg.trim();
+        if arg.is_empty() || arg.eq_ignore_ascii_case("reverse") {
+            self.set_sort(self.panel.sort, !self.panel.reverse);
+        } else if let Some(key) = fs::SortKey::parse(arg) {
+            self.set_sort(key, false);
+        } else {
+            self.error("usage: :sort name|size|time|ext|reverse");
+        }
+    }
+
     fn run_command(&mut self, cmd: &str) {
         let cmd = cmd.trim();
         if cmd.is_empty() {
@@ -1016,8 +1051,9 @@ impl App {
                 let cwd = self.panel.cwd.display().to_string();
                 self.info(cwd);
             }
+            "sort" => self.command_sort(&rest),
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · u undo · ctrl+e/y preview · f toggle preview · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · u undo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
             }
             _ => self.error(format!("unknown command: {name}")),
         }
@@ -1148,7 +1184,8 @@ impl App {
         self.preview_offset = 0;
         self.image_art_key = None;
         if entry.is_dir {
-            let entries = fs::list_dir(&entry.path, self.show_hidden).unwrap_or_default();
+            let mut entries = fs::list_dir(&entry.path, self.show_hidden).unwrap_or_default();
+            fs::sort_entries(&mut entries, self.panel.sort, self.panel.reverse);
             self.preview = Preview {
                 kind: PreviewKind::Dir(entries),
             };
@@ -1184,7 +1221,7 @@ impl App {
             if entry.is_symlink { "symlink" } else { "file" },
             entry
                 .modified
-                .map(format_system_time)
+                .map(fs::format_system_time)
                 .unwrap_or_else(|| "unknown".to_string())
         );
 
@@ -1264,54 +1301,3 @@ fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-pub fn format_system_time(t: SystemTime) -> String {
-    let secs = t
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-        + local_offset_secs();
-    let days = secs.div_euclid(86400);
-    let rem = secs.rem_euclid(86400);
-    let (y, m, d) = civil_from_days(days);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        y,
-        m,
-        d,
-        rem / 3600,
-        (rem % 3600) / 60
-    )
-}
-
-fn local_offset_secs() -> i64 {
-    use std::sync::OnceLock;
-    static OFFSET: OnceLock<i64> = OnceLock::new();
-    *OFFSET.get_or_init(|| {
-        let out = std::process::Command::new("date").arg("+%z").output();
-        let Ok(out) = out else {
-            return 0;
-        };
-        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let bytes = raw.as_bytes();
-        if bytes.len() != 5 {
-            return 0;
-        }
-        let sign = if bytes[0] == b'-' { -1 } else { 1 };
-        let hh = raw[1..3].parse::<i64>().unwrap_or(0);
-        let mm = raw[3..5].parse::<i64>().unwrap_or(0);
-        sign * (hh * 3600 + mm * 60)
-    })
-}
-
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}

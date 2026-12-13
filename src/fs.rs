@@ -16,6 +16,72 @@ pub struct Entry {
     pub mode: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortKey {
+    Name,
+    Size,
+    Time,
+    Ext,
+}
+
+impl SortKey {
+    pub fn label(self) -> &'static str {
+        match self {
+            SortKey::Name => "name",
+            SortKey::Size => "size",
+            SortKey::Time => "time",
+            SortKey::Ext => "ext",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "name" => Some(SortKey::Name),
+            "size" => Some(SortKey::Size),
+            "time" | "mtime" | "date" => Some(SortKey::Time),
+            "ext" | "extension" => Some(SortKey::Ext),
+            _ => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            SortKey::Name => SortKey::Size,
+            SortKey::Size => SortKey::Time,
+            SortKey::Time => SortKey::Ext,
+            SortKey::Ext => SortKey::Name,
+        }
+    }
+}
+
+pub fn sort_entries(entries: &mut [Entry], key: SortKey, reverse: bool) {
+    let ext = |e: &Entry| {
+        e.name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_lowercase())
+            .unwrap_or_default()
+    };
+    entries.sort_by(|a, b| {
+        let dirs = b.is_dir.cmp(&a.is_dir);
+        if dirs != std::cmp::Ordering::Equal {
+            return dirs;
+        }
+        let ord = match key {
+            SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortKey::Size => b.size.cmp(&a.size),
+            SortKey::Time => b.modified.cmp(&a.modified),
+            SortKey::Ext => ext(a)
+                .cmp(&ext(b))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        };
+        if reverse {
+            ord.reverse()
+        } else {
+            ord
+        }
+    });
+}
+
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     let mut out = Vec::new();
     for ent in fs::read_dir(dir)? {
@@ -110,14 +176,59 @@ pub struct TrashItem {
 }
 
 fn timestamp() -> String {
-    std::process::Command::new("date")
-        .arg("+%Y-%m-%dT%H:%M:%S")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "1970-01-01T00:00:00".to_string())
+    let (y, m, d, h, mi, s) = local_parts(SystemTime::now());
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}")
+}
+
+/// Format a local timestamp for the UI as `YYYY-MM-DD HH:MM`.
+pub fn format_system_time(t: SystemTime) -> String {
+    let (y, m, d, h, mi, _) = local_parts(t);
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
+}
+
+fn local_parts(t: SystemTime) -> (i64, u32, u32, i64, i64, i64) {
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        + local_offset_secs();
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    (y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+fn local_offset_secs() -> i64 {
+    use std::sync::OnceLock;
+    static OFFSET: OnceLock<i64> = OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        let out = std::process::Command::new("date").arg("+%z").output();
+        let Ok(out) = out else {
+            return 0;
+        };
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let bytes = raw.as_bytes();
+        if bytes.len() != 5 {
+            return 0;
+        }
+        let sign = if bytes[0] == b'-' { -1 } else { 1 };
+        let hh = raw[1..3].parse::<i64>().unwrap_or(0);
+        let mm = raw[3..5].parse::<i64>().unwrap_or(0);
+        sign * (hh * 3600 + mm * 60)
+    })
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 fn percent_encode(s: &str) -> String {
@@ -340,5 +451,63 @@ pub fn expand_tilde(path: &str) -> PathBuf {
         home_dir()
     } else {
         PathBuf::from(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn entry(name: &str, is_dir: bool, size: u64, age: u64) -> Entry {
+        Entry {
+            name: name.to_string(),
+            path: PathBuf::from(name),
+            is_dir,
+            is_symlink: false,
+            size,
+            modified: Some(UNIX_EPOCH + Duration::from_secs(1_000_000 - age)),
+            mode: 0o644,
+        }
+    }
+
+    #[test]
+    fn sort_keeps_dirs_first() {
+        let mut entries = vec![
+            entry("b.txt", false, 30, 1),
+            entry("dir", true, 0, 2),
+            entry("a.txt", false, 10, 3),
+        ];
+        sort_entries(&mut entries, SortKey::Name, false);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["dir", "a.txt", "b.txt"]);
+
+        sort_entries(&mut entries, SortKey::Name, true);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["dir", "b.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn sort_size_and_time() {
+        let mut entries = vec![
+            entry("small", false, 10, 3),
+            entry("large", false, 40, 1),
+            entry("mid", false, 20, 2),
+        ];
+        sort_entries(&mut entries, SortKey::Size, false);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["large", "mid", "small"]);
+
+        sort_entries(&mut entries, SortKey::Time, false);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["large", "mid", "small"]);
+    }
+
+    #[test]
+    fn sort_keys_cycle_and_parse() {
+        assert_eq!(SortKey::Name.next(), SortKey::Size);
+        assert_eq!(SortKey::Ext.next(), SortKey::Name);
+        assert_eq!(SortKey::parse("MTIME"), Some(SortKey::Time));
+        assert_eq!(SortKey::parse("nope"), None);
     }
 }

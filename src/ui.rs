@@ -1,4 +1,4 @@
-use crate::app::{format_system_time, App, PreviewKind, SidebarRow};
+use crate::app::{App, PreviewKind, SidebarRow};
 use crate::fs::{self, Entry};
 use crate::modal::Modal;
 use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
@@ -352,7 +352,7 @@ fn draw_panel_footer(frame: &mut Frame, app: &App, area: Rect) {
         }
         if let Some(m) = entry.modified {
             left.push_str("  ");
-            left.push_str(&format_system_time(m));
+            left.push_str(&fs::format_system_time(m));
         }
         left.push_str("  ");
         left.push_str(&fs::mode_string(entry.mode));

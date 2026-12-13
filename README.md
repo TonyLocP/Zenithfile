@@ -39,7 +39,8 @@ Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
 | `p` | paste (copy or move) |
 | `u` | undo |
 | `/`, `n`, `N` | search |
-| `:` | command line (`:cd`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
+| `:` | command line (`:cd`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
+| `o`, `R` | cycle sort key, reverse sort |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
 | `"a`–`"z` | select register |
 | `s`, `z` | fd finder, zoxide |
