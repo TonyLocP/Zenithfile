@@ -294,6 +294,7 @@ pub struct App {
     pub marks: HashMap<char, PathBuf>,
     pub undo: Vec<UndoOp>,
     pub redo: Vec<UndoOp>,
+    last_change: Option<Action>,
     pub pending_launch: Option<ExternalLaunch>,
     pub message: Option<Message>,
     pub search_query: Option<String>,
@@ -338,6 +339,7 @@ impl App {
             marks: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            last_change: None,
             pending_launch: None,
             message: None,
             search_query: None,
@@ -434,7 +436,17 @@ impl App {
         }
         let action = self.vim.handle(key);
         let in_search = self.vim.mode == Mode::Search;
-        self.apply(action);
+        if action == Action::Repeat {
+            match self.last_change.clone() {
+                Some(last) => self.apply(last),
+                None => self.error("nothing to repeat"),
+            }
+        } else {
+            if matches!(action, Action::Trash(..) | Action::Cut(..) | Action::Paste) {
+                self.last_change = Some(action.clone());
+            }
+            self.apply(action);
+        }
         if in_search && self.vim.mode == Mode::Search {
             self.apply_live_search();
         }
@@ -537,6 +549,7 @@ impl App {
                 self.yank_indices(&indices, true);
             }
             Action::Paste => self.paste(),
+            Action::Repeat => {}
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::PreviewScroll(delta) => self.scroll_preview(delta),
@@ -1259,7 +1272,7 @@ impl App {
             }
             "sort" => self.command_sort(&rest),
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · e edit · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · e edit · . repeat · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · gh hidden");
             }
             _ => self.error(format!("unknown command: {name}")),
         }

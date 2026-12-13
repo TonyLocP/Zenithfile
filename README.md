@@ -39,6 +39,7 @@ editor runs.
 | `v` | visual mode |
 | `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, `dG`, `dgg`, … |
 | `p` | paste (copy or move) |
+| `.` | repeat the last trash, cut or paste |
 | `u`, `ctrl+r` | undo, redo |
 | `a` | create a file, or a directory when the name ends with `/` |
 | `c` | rename |
@@ -51,7 +52,7 @@ editor runs.
 | `s`, `z` | fd finder, zoxide |
 | `Tab` | focus sidebar |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
-| `.`, `r`, `q` | hidden files, refresh, quit |
+| `gh`, `r`, `q` | hidden files, refresh, quit |
 
 ## License
 

@@ -59,7 +59,7 @@ enum MarkPending {
     Jump,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Move(Motion, u32),
     GotoLine(u32),
@@ -71,6 +71,7 @@ pub enum Action {
     Yank(u32, bool),
     Cut(u32, bool),
     Paste,
+    Repeat,
     Undo,
     Redo,
     HistoryBack,
@@ -303,6 +304,10 @@ impl Vim {
                     Action::GotoLine(n)
                 };
             }
+            if key.code == KeyCode::Char('h') {
+                self.reset_pending();
+                return Action::ToggleHidden;
+            }
             self.reset_pending();
             // Fall through: `g` followed by anything else is a no-op prefix.
         }
@@ -431,7 +436,7 @@ impl Vim {
             KeyCode::Char('f') => Action::TogglePreview,
             KeyCode::Char('o') => Action::SortCycle,
             KeyCode::Char('R') => Action::SortReverse,
-            KeyCode::Char('.') => Action::ToggleHidden,
+            KeyCode::Char('.') if self.mode == Mode::Normal => Action::Repeat,
             KeyCode::Char('r') => Action::Refresh,
             KeyCode::Char('q') => Action::Quit,
             _ => Action::Nop,
@@ -705,6 +710,14 @@ mod tests {
         vim.handle(key('d'));
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('g')), Action::Trash(u32::MAX, true));
+    }
+
+    #[test]
+    fn dot_repeats_and_gh_toggles_hidden() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('.')), Action::Repeat);
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('h')), Action::ToggleHidden);
     }
 
     #[test]
