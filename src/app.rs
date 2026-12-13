@@ -299,6 +299,8 @@ pub struct App {
     pub vim: Vim,
     pub panels: Vec<Panel>,
     pub active: usize,
+    pub chooser_file: Option<PathBuf>,
+    pub print_last_dir: bool,
     pub preview: Preview,
     pub preview_path: Option<PathBuf>,
     pub preview_open: bool,
@@ -328,12 +330,41 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> Self {
+    pub fn new(start: Option<PathBuf>) -> Self {
         let loaded = config::load();
         let palette = Palette::from_theme(&loaded.theme);
         let border = loaded.config.border_set();
-        let cwd = std::env::current_dir().unwrap_or_else(|_| config::home_dir());
-        let cwd = cwd.canonicalize().unwrap_or(cwd);
+        let fallback = std::env::current_dir().unwrap_or_else(|_| config::home_dir());
+        let start = start.map(|p| {
+            if p.is_absolute() {
+                p
+            } else {
+                fallback.join(p)
+            }
+        });
+        let (mut cwd, select) = match start {
+            Some(path) if path.is_file() => {
+                let name = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string());
+                (
+                    path.parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| fallback.clone()),
+                    name,
+                )
+            }
+            Some(path) if path.is_dir() => (path, None),
+            Some(path) => {
+                let parent = path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| fallback.clone());
+                (parent, Some(path.display().to_string()))
+            }
+            None => (fallback, None),
+        };
+        cwd = cwd.canonicalize().unwrap_or(cwd);
         let panel_cwd = cwd.clone();
         let sidebar = Sidebar::build();
         let mut cfg = loaded.config;
@@ -345,7 +376,13 @@ impl App {
             &config::data_dir().join("toggleDotFile"),
             false,
         );
-        let panels = vec![Panel::new(cwd, show_hidden)];
+        let mut panel = Panel::new(cwd, show_hidden);
+        if let Some(name) = select {
+            if let Some(i) = panel.entries.iter().position(|e| e.name == name) {
+                panel.cursor = i;
+            }
+        }
+        let panels = vec![panel];
         let mut app = Self {
             preview_open: cfg.default_open_file_preview,
             cfg,
@@ -354,6 +391,8 @@ impl App {
             vim: Vim::new(),
             panels,
             active: 0,
+            chooser_file: None,
+            print_last_dir: false,
             preview: Preview::none(),
             preview_path: None,
             preview_offset: 0,
@@ -543,6 +582,20 @@ impl App {
                     .unwrap_or_else(|| self.panel().cwd.clone());
                 self.goto_path(parent, Some(&name));
             }
+            ModalOutcome::Sort(choice) => {
+                self.modal = None;
+                match choice {
+                    0 => self.set_sort(fs::SortKey::Name, false),
+                    1 => self.set_sort(fs::SortKey::Size, false),
+                    2 => self.set_sort(fs::SortKey::Time, false),
+                    3 => self.set_sort(fs::SortKey::Ext, false),
+                    _ => {
+                        let key = self.panel().sort;
+                        let rev = !self.panel().reverse;
+                        self.set_sort(key, rev);
+                    }
+                }
+            }
         }
     }
 
@@ -637,6 +690,9 @@ impl App {
                 if let Some(entry) = self.panel().current().cloned() {
                     if entry.is_dir {
                         self.goto_path(entry.path, None);
+                    } else if self.chooser_file.is_some() {
+                        let paths = self.copy_targets();
+                        self.choose_paths(&paths);
                     } else {
                         self.edit_path(&entry.path);
                     }
@@ -644,7 +700,11 @@ impl App {
             }
             Action::EditDir => {
                 let cwd = self.panel().cwd.clone();
-                self.edit_path(&cwd);
+                if self.chooser_file.is_some() {
+                    self.choose_paths(&[cwd]);
+                } else {
+                    self.edit_path(&cwd);
+                }
             }
             Action::SetMark(c) => {
                 self.marks.insert(c, self.panel().cwd.clone());
@@ -680,10 +740,6 @@ impl App {
             Action::TogglePreview => {
                 self.preview_open = !self.preview_open;
                 self.image_art_key = None;
-            }
-            Action::SortCycle => {
-                let key = self.panel().sort.next();
-                self.set_sort(key, self.panel().reverse);
             }
             Action::SortReverse => {
                 self.set_sort(self.panel().sort, !self.panel().reverse);
@@ -758,6 +814,25 @@ impl App {
             Action::SortTime(rev) => self.set_sort(fs::SortKey::Time, rev),
             Action::SortExt(rev) => self.set_sort(fs::SortKey::Ext, rev),
             Action::FocusSidebar => self.focus_sidebar = true,
+            Action::OpenSort => {
+                if self.modal.is_none() {
+                    self.modal = Some(Modal::sort());
+                }
+            }
+            Action::OpenMeta => {
+                if self.modal.is_none() && self.panel().current().is_some() {
+                    self.modal = Some(Modal::meta());
+                }
+            }
+            Action::QuitCd => {
+                let cwd = self.panel().cwd.display().to_string().replace('\'', "'\\''");
+                let path = config::last_dir_file();
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&path, format!("cd '{cwd}'"));
+                self.should_quit = true;
+            }
             Action::Help => {
                 if self.modal.is_none() {
                     self.modal = Some(Modal::help());
@@ -1312,6 +1387,21 @@ impl App {
         }
     }
 
+    fn choose_paths(&mut self, paths: &[PathBuf]) {
+        let Some(target) = self.chooser_file.clone() else {
+            return;
+        };
+        let text = paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        match std::fs::write(&target, text) {
+            Ok(()) => self.should_quit = true,
+            Err(e) => self.error(format!("chooser file: {e}")),
+        }
+    }
+
     fn copy_targets(&self) -> Vec<PathBuf> {
         if !self.panel().selected.is_empty() {
             self.panel()
@@ -1776,8 +1866,13 @@ impl App {
                 self.info(cwd);
             }
             "sort" => self.command_sort(&rest),
+            "meta" | "info" => {
+                if self.panel().current().is_some() {
+                    self.modal = Some(Modal::meta());
+                }
+            }
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo · ctrl+r redo · J/K scroll · f preview · o/R sort · / search · : command · s find · z zoxide · gh/home gd/Downloads gt/tmp · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ? help");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo · ctrl+r redo · J/K scroll · f preview · o sort menu · I metadata · / search · : command · s find · z zoxide · gg/gh/gc/gd/gt/gT/gr · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · > shell · ? help");
             }
             _ => self.error(format!("unknown command: {name}")),
         }

@@ -23,6 +23,17 @@ pub fn trash_dir() -> PathBuf {
     xdg_data_home().join("Trash").join("files")
 }
 
+pub fn state_dir() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/state"))
+        .join("superfile")
+}
+
+pub fn last_dir_file() -> PathBuf {
+    state_dir().join("lastdir")
+}
+
 pub fn read_bool_file(path: &std::path::Path, fallback: bool) -> bool {
     match std::fs::read_to_string(path).ok().as_deref() {
         Some("true") => true,
@@ -558,7 +569,10 @@ fn unquote(value: &str) -> Option<String> {
 
 pub fn load() -> LoadedConfig {
     let dir = config_dir();
-    let config_src = std::fs::read_to_string(dir.join("config.toml")).unwrap_or_default();
+    let config_path = std::env::var_os("SPF_CONFIG_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.join("config.toml"));
+    let config_src = std::fs::read_to_string(config_path).unwrap_or_default();
     let config = Config::from_map(&parse_simple(&config_src));
 
     let theme_name = if config.theme.trim().is_empty() {

@@ -15,15 +15,121 @@ use std::io;
 use std::process::Command;
 use std::time::Duration;
 
+struct Cli {
+    path: Option<std::path::PathBuf>,
+    chooser_file: Option<std::path::PathBuf>,
+    print_last_dir: bool,
+}
+
+fn print_paths() {
+    println!("{:<14} {}", "config:", config::config_dir().join("config.toml").display());
+    println!("{:<14} {}", "hotkeys:", config::config_dir().join("hotkeys.toml").display());
+    println!("{:<14} {}", "config dir:", config::config_dir().display());
+    println!("{:<14} {}", "data dir:", config::data_dir().display());
+    println!("{:<14} {}", "state dir:", config::state_dir().display());
+}
+
+fn parse_cli() -> Cli {
+    let mut out = Cli {
+        path: None,
+        chooser_file: None,
+        print_last_dir: false,
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (arg, None),
+        };
+        let value = |i: &mut usize| -> Option<String> {
+            if inline.is_some() {
+                inline.clone()
+            } else if *i + 1 < args.len() {
+                *i += 1;
+                Some(args[*i].clone())
+            } else {
+                None
+            }
+        };
+        match name {
+            "-h" | "--help" => {
+                println!(
+                    "spf-rs {} - terminal file manager\n\nUsage: spf-rs [OPTIONS] [PATH]\n\n\
+                     Options:\n  -c, --config-file PATH   use another config file\n  \
+                     -cf, --chooser-file PATH  write the chosen path to PATH, then exit\n  \
+                     -pld, --print-last-dir    print the focused directory on exit\n  \
+                     -ld, --lastdir-file       print the path of the lastdir file\n  \
+                     pl, --path-list           print configuration and data paths\n  \
+                     -di, --debug-info         print debug information\n  \
+                     -v, --version             print the version",
+                    env!("CARGO_PKG_VERSION")
+                );
+                std::process::exit(0);
+            }
+            "-v" | "--version" => {
+                println!("spf-rs {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "-c" | "--config-file" => {
+                if let Some(path) = value(&mut i) {
+                    std::env::set_var("SPF_CONFIG_FILE", path);
+                }
+            }
+            "-cf" | "--chooser-file" => {
+                out.chooser_file = value(&mut i).map(std::path::PathBuf::from);
+            }
+            "-pld" | "--print-last-dir" => out.print_last_dir = true,
+            "-ld" | "--lastdir-file" => {
+                println!("{}", config::last_dir_file().display());
+                std::process::exit(0);
+            }
+            "pl" | "path-list" | "--path-list" => {
+                let want_last = args[i + 1..]
+                    .iter()
+                    .any(|a| a == "--lastdir-file" || a == "-ld");
+                if want_last {
+                    println!("{}", config::last_dir_file().display());
+                } else {
+                    print_paths();
+                }
+                std::process::exit(0);
+            }
+            "-di" | "--debug-info" => {
+                print_paths();
+                println!("{:<14} {}", "lastdir:", config::last_dir_file().display());
+                std::process::exit(0);
+            }
+            "-hf" | "--hotkey-file" | "--with-config-override" | "-wco" => {
+                let _ = value(&mut i);
+            }
+            _ if name.starts_with('-') => {
+                eprintln!("spf-rs: unknown option {name}\nTry --help.");
+                std::process::exit(2);
+            }
+            _ => out.path = Some(std::path::PathBuf::from(arg)),
+        }
+        i += 1;
+    }
+    out
+}
+
 fn main() -> io::Result<()> {
+    let cli = parse_cli();
     let mut terminal = ratatui::init();
     let enhanced = enable_keyboard_enhancement();
-    let mut app = app::App::new();
+    let mut app = app::App::new(cli.path);
+    app.chooser_file = cli.chooser_file;
+    app.print_last_dir = cli.print_last_dir;
     let result = run(&mut terminal, &mut app, enhanced);
     if enhanced {
         let _ = crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
     ratatui::restore();
+    if app.print_last_dir {
+        println!("{}", app.panel().cwd.display());
+    }
     result
 }
 

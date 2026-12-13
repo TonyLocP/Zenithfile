@@ -43,15 +43,6 @@ impl SortKey {
             _ => None,
         }
     }
-
-    pub fn next(self) -> Self {
-        match self {
-            SortKey::Name => SortKey::Size,
-            SortKey::Size => SortKey::Time,
-            SortKey::Time => SortKey::Ext,
-            SortKey::Ext => SortKey::Name,
-        }
-    }
 }
 
 pub fn sort_entries(entries: &mut [Entry], key: SortKey, reverse: bool) {
@@ -525,9 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn sort_keys_cycle_and_parse() {
-        assert_eq!(SortKey::Name.next(), SortKey::Size);
-        assert_eq!(SortKey::Ext.next(), SortKey::Name);
+    fn sort_keys_parse() {
         assert_eq!(SortKey::parse("MTIME"), Some(SortKey::Time));
         assert_eq!(SortKey::parse("nope"), None);
     }

@@ -6,11 +6,23 @@ pub enum Modal {
     Zoxide(ZoxideModal),
     Find(FindModal),
     Help(HelpModal),
+    Meta(MetaModal),
+    Sort(SortModal),
 }
 
 pub struct HelpModal {
     pub offset: usize,
 }
+
+pub struct MetaModal {
+    pub offset: usize,
+}
+
+pub struct SortModal {
+    pub cursor: usize,
+}
+
+pub const SORT_OPTIONS: &[&str] = &["name", "size", "time", "extension", "reverse"];
 
 pub const HELP: &[(&str, &str)] = &[
     ("h j k l", "parent, down, up, enter"),
@@ -39,7 +51,9 @@ pub const HELP: &[(&str, &str)] = &[
     ("F", "toggle the panel footer"),
     ("J / K", "scroll the preview down / up"),
     ("f", "toggle the preview panel"),
-    ("o / R", "cycle sort order / reverse it"),
+    ("o / R", "sort menu / reverse the sort"),
+    ("I", "metadata for the hovered file"),
+    ("Q", "quit and cd the shell into the current directory"),
     ("/ n N", "search, next match, previous match"),
     ("m a / ' a", "set / jump to mark a"),
     ("s / z", "fd finder / zoxide"),
@@ -48,6 +62,66 @@ pub const HELP: &[(&str, &str)] = &[
     (":", "command line (:cd :sort :mkdir :touch :e ...)"),
     ("?", "close help"),
 ];
+
+impl MetaModal {
+    fn new() -> Self {
+        Self { offset: 0 }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent, max: usize) -> ModalOutcome {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('I') => ModalOutcome::Close,
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.offset = (self.offset + 1).min(max);
+                ModalOutcome::None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.offset = self.offset.saturating_sub(1);
+                ModalOutcome::None
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.offset = 0;
+                ModalOutcome::None
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.offset = max;
+                ModalOutcome::None
+            }
+            _ => ModalOutcome::None,
+        }
+    }
+}
+
+impl SortModal {
+    fn new() -> Self {
+        Self { cursor: 0 }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> ModalOutcome {
+        let max = SORT_OPTIONS.len() - 1;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('o') => ModalOutcome::Close,
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+                self.cursor = (self.cursor + 1).min(max);
+                ModalOutcome::None
+            }
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+                self.cursor = self.cursor.saturating_sub(1);
+                ModalOutcome::None
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.cursor = 0;
+                ModalOutcome::None
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.cursor = max;
+                ModalOutcome::None
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => ModalOutcome::Sort(self.cursor),
+            _ => ModalOutcome::None,
+        }
+    }
+}
 
 impl HelpModal {
     fn new() -> Self {
@@ -92,6 +166,7 @@ pub enum ModalOutcome {
     Close,
     Goto(PathBuf),
     GotoSelect(PathBuf),
+    Sort(usize),
 }
 
 impl Modal {
@@ -107,6 +182,15 @@ impl Modal {
         Modal::Help(HelpModal::new())
     }
 
+    pub fn meta() -> Self {
+        Modal::Meta(MetaModal::new())
+    }
+
+    pub fn sort() -> Self {
+        Modal::Sort(SortModal::new())
+    }
+
+
     pub fn tick(&mut self) {
         if let Modal::Find(f) = self {
             f.tick();
@@ -118,6 +202,8 @@ impl Modal {
             Modal::Zoxide(z) => z.handle_key(key),
             Modal::Find(f) => f.handle_key(key),
             Modal::Help(h) => h.handle_key(key),
+            Modal::Meta(m) => m.handle_key(key, 64),
+            Modal::Sort(s) => s.handle_key(key),
         }
     }
 }

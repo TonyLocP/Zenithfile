@@ -127,6 +127,9 @@ pub enum Action {
     SortTime(bool),
     SortExt(bool),
     FocusSidebar,
+    OpenSort,
+    OpenMeta,
+    QuitCd,
     SetMark(char),
     JumpMark(char),
     Fd,
@@ -134,7 +137,6 @@ pub enum Action {
     ToggleSelect,
     ToggleSelectAll,
     TogglePreview,
-    SortCycle,
     SortReverse,
     ToggleHidden,
     Refresh,
@@ -492,7 +494,8 @@ impl Vim {
             KeyCode::Char(' ') => Action::ToggleSelect,
             KeyCode::Char('A') if self.mode == Mode::Normal => Action::ToggleSelectAll,
             KeyCode::Char('f') => Action::TogglePreview,
-            KeyCode::Char('o') => Action::SortCycle,
+            KeyCode::Char('o') => Action::OpenSort,
+            KeyCode::Char('I') => Action::OpenMeta,
             KeyCode::Char('R') => Action::SortReverse,
             KeyCode::Char('.') if self.mode == Mode::Normal => Action::Repeat,
             KeyCode::Char('D') => Action::DeleteForever,
@@ -507,6 +510,7 @@ impl Vim {
                 Action::ShellStart
             }
             KeyCode::Char('q') => Action::Quit,
+            KeyCode::Char('Q') => Action::QuitCd,
             _ => Action::Nop,
         }
     }

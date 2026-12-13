@@ -735,6 +735,46 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+fn meta_lines(app: &App) -> Vec<(String, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let panel = &app.panels[app.active];
+    let Some(entry) = panel.current() else {
+        return Vec::new();
+    };
+    let path = &entry.path;
+    let mut out = Vec::new();
+    out.push(("Name".to_string(), entry.name.clone()));
+    out.push(("Path".to_string(), path.display().to_string()));
+    let kind = if entry.is_symlink {
+        match std::fs::read_link(path) {
+            Ok(target) => format!("symlink -> {}", target.display()),
+            Err(_) => "symlink".to_string(),
+        }
+    } else if entry.is_dir {
+        let count = std::fs::read_dir(path).map(|it| it.count()).unwrap_or(0);
+        format!("directory ({} entries)", count)
+    } else {
+        path.extension()
+            .map(|e| format!("file ({})", e.to_string_lossy()))
+            .unwrap_or_else(|| "file".to_string())
+    };
+    out.push(("Type".to_string(), kind));
+    out.push(("Size".to_string(), format!("{} ({} bytes)", fs::human_size(entry.size), entry.size)));
+    if let Some(modified) = entry.modified {
+        out.push(("Modified".to_string(), fs::format_system_time(modified)));
+    }
+    out.push(("Permissions".to_string(), fs::mode_string(entry.mode)));
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        out.push(("Owner".to_string(), format!("uid {} gid {}", meta.uid(), meta.gid())));
+        out.push(("Inode".to_string(), meta.ino().to_string()));
+        out.push(("Links".to_string(), meta.nlink().to_string()));
+    }
+    if panel.selected.contains(&entry.path) {
+        out.push(("Selected".to_string(), "yes".to_string()));
+    }
+    out
+}
+
 fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.width < 20 || area.height < 8 {
         return;
@@ -760,6 +800,8 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Some(Modal::Zoxide(_)) => (SEARCH_ICON, "Zoxide Navigation"),
         Some(Modal::Find(_)) => (SEARCH_ICON, "Find File"),
         Some(Modal::Help(_)) => ("?", "Help"),
+        Some(Modal::Meta(_)) => ("\u{f05a}", "Metadata"),
+        Some(Modal::Sort(_)) => ("\u{f0dc}", "Sort"),
         None => return,
     };
     let title_line = Line::from(vec![
@@ -839,6 +881,108 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
+    if let Some(Modal::Meta(m)) = app.modal.as_ref() {
+        let start_y = sep_y + 1;
+        let rows = popup.bottom().saturating_sub(1).saturating_sub(start_y) as usize;
+        if rows == 0 {
+            return;
+        }
+        let lines_data = meta_lines(app);
+        let max = lines_data.len().saturating_sub(rows);
+        let offset = m.offset.min(max);
+        let label_w = 12usize;
+        let value_w = (inner.width as usize).saturating_sub(label_w + 1);
+        let lines: Vec<Line> = lines_data
+            .iter()
+            .skip(offset)
+            .take(rows)
+            .map(|(label, value)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!(" {:<width$}", label, width = label_w),
+                        Style::default().fg(pal.correct).bg(pal.modal_bg),
+                    ),
+                    Span::styled(
+                        truncate_end(value, value_w),
+                        Style::default().fg(pal.modal_fg).bg(pal.modal_bg),
+                    ),
+                ])
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),
+            Rect {
+                x: inner.x,
+                y: start_y,
+                width: inner.width,
+                height: rows as u16,
+            },
+        );
+        return;
+    }
+
+    if let Some(Modal::Sort(sm)) = app.modal.as_ref() {
+        let start_y = sep_y + 1;
+        let rows = popup.bottom().saturating_sub(1).saturating_sub(start_y) as usize;
+        if rows == 0 {
+            return;
+        }
+        let current = app.panels[app.active].sort.label();
+        let reverse = app.panels[app.active].reverse;
+        let entries: Vec<(&str, String)> = vec![
+            ("name", "by file name".to_string()),
+            ("size", "by size, largest first".to_string()),
+            ("time", "by modification time, newest first".to_string()),
+            ("extension", "by extension".to_string()),
+            (
+                "reverse",
+                if reverse {
+                    "currently on".to_string()
+                } else {
+                    "currently off".to_string()
+                },
+            ),
+        ];
+        let lines: Vec<Line> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, (key, desc))| {
+                let selected = i == sm.cursor;
+                let active = *key == current || (*key == "reverse" && false);
+                let marker = if active { "\u{f00c}" } else { " " };
+                let style = if selected {
+                    Style::default()
+                        .fg(pal.cursor)
+                        .bg(pal.modal_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.modal_fg).bg(pal.modal_bg)
+                };
+                Line::from(vec![
+                    Span::styled(format!(" {} ", marker), style.fg(pal.correct)),
+                    Span::styled(
+                        format!("{:<12}", key),
+                        style,
+                    ),
+                    Span::styled(
+                        truncate_end(desc, (inner.width as usize).saturating_sub(18)),
+                        style,
+                    ),
+                ])
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),
+            Rect {
+                x: inner.x,
+                y: start_y,
+                width: inner.width,
+                height: rows.min(5) as u16,
+            },
+        );
+        return;
+    }
+
     let input_y = inner.y;
     let (query, input_prefix_w, spans) = match app.modal.as_ref() {
         Some(Modal::Zoxide(z)) => {
@@ -874,7 +1018,7 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             (f.query.clone(), 5usize, spans)
         }
-        Some(Modal::Help(_)) | None => return,
+        Some(Modal::Help(_)) | Some(Modal::Meta(_)) | Some(Modal::Sort(_)) | None => return,
     };
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.modal_bg)),
@@ -989,7 +1133,7 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
                 }
             }
         }
-        Some(Modal::Help(_)) | None => {}
+        Some(Modal::Help(_)) | Some(Modal::Meta(_)) | Some(Modal::Sort(_)) | None => {}
     }
     frame.render_widget(
         Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),

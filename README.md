@@ -50,7 +50,8 @@ editor runs.
 | `P` | pin / unpin the current directory |
 | `/`, `n`, `N` | search |
 | `:` | command line (`:cd`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
-| `o`, `R` | cycle sort key, reverse sort |
+| `o`, `R` | sort menu, reverse sort |
+| `I` | metadata for the hovered file |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
 | `"a`–`"z` | select register |
 | `s`, `z` | fd finder, zoxide |
@@ -62,6 +63,7 @@ editor runs.
 | `S` | focus the sidebar (`Esc` returns) |
 | `>` | run a shell command in the current directory |
 | `ctrl+l`, `q` | refresh, quit |
+| `Q` | quit and write `lastdir` for `cd`-on-quit shell integration |
 
 ### Yazi-style prefixes
 
@@ -75,6 +77,20 @@ editor runs.
 Copied text goes to `wl-copy`, `xclip` or `xsel` when available, and falls back
 to OSC 52. The hidden-file and footer toggles persist in Superfile's own
 `toggleDotFile` and `toggleFooter` files, so both programs share the setting.
+
+## Command line
+
+```sh
+spf-rs [PATH]                    # a file selects it, a directory starts there
+spf-rs --chooser-file FILE       # e/E write the selection to FILE and quit
+spf-rs --print-last-dir          # print the focused directory on exit
+spf-rs path-list                 # config, data and state paths
+spf-rs path-list --lastdir-file  # the lastdir file used by cd-on-quit
+spf-rs --config-file FILE        # use another config.toml
+```
+
+`Q` writes `cd '<directory>'` to the state file, matching Superfile's
+`cd_on_quit.sh` shell function.
 
 ## License
 
