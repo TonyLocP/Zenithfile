@@ -231,7 +231,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-fn percent_encode(s: &str) -> String {
+pub fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         let keep = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
@@ -257,7 +257,7 @@ fn unique_name(dir: &Path, name: &str) -> (PathBuf, String) {
     }
 }
 
-fn unique_dest(dir: &Path, name: &str) -> PathBuf {
+pub fn unique_dest(dir: &Path, name: &str) -> PathBuf {
     let mut candidate = dir.join(name);
     if !candidate.exists() {
         return candidate;
@@ -426,6 +426,20 @@ pub fn move_paths(paths: &[PathBuf], dest_dir: &Path) -> io::Result<Vec<(PathBuf
         moved.push((src.clone(), dest));
     }
     Ok(moved)
+}
+
+pub fn delete_paths(paths: &[PathBuf]) -> io::Result<usize> {
+    let mut removed = 0;
+    for path in paths {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 pub fn remove_created(path: &Path) -> io::Result<()> {

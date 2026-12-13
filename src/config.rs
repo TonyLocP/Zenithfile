@@ -9,6 +9,99 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/share"))
+        .join("superfile")
+}
+
+pub fn pinned_file() -> PathBuf {
+    data_dir().join("pinned.json")
+}
+
+/// Superfile stores pinned directories as
+/// `[{"Location":"/path","Name":"path"}]`. We only need the locations.
+pub fn load_pinned() -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(pinned_file()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find("\"Location\"") {
+        rest = &rest[start + 10..];
+        let Some(colon) = rest.find(':') else { break };
+        rest = &rest[colon + 1..];
+        let Some(quote) = rest.find('"') else { break };
+        rest = &rest[quote + 1..];
+        let mut value = String::new();
+        let mut chars = rest.char_indices();
+        let mut end = rest.len();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => {
+                    end = i;
+                    break;
+                }
+                '\\' => {
+                    if let Some((_, next)) = chars.next() {
+                        value.push(next);
+                    }
+                }
+                _ => value.push(c),
+            }
+        }
+        rest = rest.get(end..).unwrap_or("");
+        let path = PathBuf::from(value);
+        if path.is_dir() {
+            out.push(path);
+        }
+    }
+    out
+}
+
+pub fn save_pinned(paths: &[PathBuf]) {
+    let mut text = String::from("[");
+    for (i, path) in paths.iter().enumerate() {
+        if i > 0 {
+            text.push(',');
+        }
+        let location = json_escape(&path.display().to_string());
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "/".to_string());
+        text.push_str(&format!(
+            "{{\"Location\":\"{location}\",\"Name\":\"{}\"}}",
+            json_escape(&name)
+        ));
+    }
+    text.push(']');
+    let file = pinned_file();
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(file, text);
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn toggle_footer_file() -> PathBuf {
+    data_dir().join("toggleFooter")
+}
+
 pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

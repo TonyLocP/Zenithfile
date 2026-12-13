@@ -5,6 +5,86 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 pub enum Modal {
     Zoxide(ZoxideModal),
     Find(FindModal),
+    Help(HelpModal),
+}
+
+pub struct HelpModal {
+    pub offset: usize,
+}
+
+pub const HELP: &[(&str, &str)] = &[
+    ("h j k l", "parent, down, up, enter"),
+    ("gg / G", "top / bottom"),
+    ("H M L", "top, middle, bottom of the view"),
+    ("ctrl+d/u, ctrl+f/b", "half page / full page"),
+    ("ctrl+o, ctrl+i", "directory history back / forward"),
+    ("gh gc gd gt gr", "home, config, Downloads, /tmp, root"),
+    ("go, g<space>", "go to a directory (prompt)"),
+    ("gf", "follow the hovered symlink"),
+    ("g.", "toggle hidden files"),
+    ("v", "visual mode (y/d/x act on the range)"),
+    ("dd yy xx", "trash, yank, cut (also d2j, dG, dgg)"),
+    ("p", "paste the yank/cut register"),
+    ("\"a-z", "use a named register"),
+    ("u / ctrl+r", "undo / redo"),
+    (".", "repeat the last trash, cut or paste"),
+    ("space A Esc", "select one, select all, clear"),
+    ("a / r", "create (end with / for a directory) / rename"),
+    ("e / E / :e", "edit the file, the cwd, or a path"),
+    ("Y? cc cd cf cn cw", "copy path, dir, filename, stem, cwd"),
+    ("cC cD", "copy file:// URL, directory URL"),
+    ("D", "delete permanently (no undo)"),
+    ("P", "pin or unpin the current directory"),
+    ("ctrl+a / ctrl+e", "zip the selection / extract the archive"),
+    ("F", "toggle the panel footer"),
+    ("J / K", "scroll the preview down / up"),
+    ("f", "toggle the preview panel"),
+    ("o / R", "cycle sort order / reverse it"),
+    ("/ n N", "search, next match, previous match"),
+    ("m a / ' a", "set / jump to mark a"),
+    ("s / z", "fd finder / zoxide"),
+    ("ctrl+l / r", "refresh / rename"),
+    ("q / Q", "quit"),
+    (":", "command line (:cd :sort :mkdir :touch :e ...)"),
+    ("?", "close help"),
+];
+
+impl HelpModal {
+    fn new() -> Self {
+        Self { offset: 0 }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> ModalOutcome {
+        let max = HELP.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => ModalOutcome::Close,
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.offset = (self.offset + 1).min(max);
+                ModalOutcome::None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.offset = self.offset.saturating_sub(1);
+                ModalOutcome::None
+            }
+            KeyCode::Char('d') | KeyCode::PageDown => {
+                self.offset = (self.offset + 10).min(max);
+                ModalOutcome::None
+            }
+            KeyCode::Char('u') | KeyCode::PageUp => {
+                self.offset = self.offset.saturating_sub(10);
+                ModalOutcome::None
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.offset = 0;
+                ModalOutcome::None
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.offset = max;
+                ModalOutcome::None
+            }
+            _ => ModalOutcome::None,
+        }
+    }
 }
 
 pub enum ModalOutcome {
@@ -23,6 +103,10 @@ impl Modal {
         Modal::Find(FindModal::new(cwd, show_hidden))
     }
 
+    pub fn help() -> Self {
+        Modal::Help(HelpModal::new())
+    }
+
     pub fn tick(&mut self) {
         if let Modal::Find(f) = self {
             f.tick();
@@ -33,6 +117,7 @@ impl Modal {
         match self {
             Modal::Zoxide(z) => z.handle_key(key),
             Modal::Find(f) => f.handle_key(key),
+            Modal::Help(h) => h.handle_key(key),
         }
     }
 }

@@ -1,3 +1,4 @@
+use crate::clipboard;
 use crate::config::{self, Config, Palette};
 use crate::fs::{self, Entry, TrashItem};
 use crate::modal::Modal;
@@ -103,6 +104,24 @@ impl Sidebar {
                     icon,
                     label: (*label).to_string(),
                     path: p,
+                });
+            }
+        }
+        let pins = config::load_pinned();
+        if !pins.is_empty() {
+            rows.push(SidebarRow::Header {
+                icon: "\u{f097}",
+                title: "Pinned".to_string(),
+            });
+            for path in pins {
+                let label = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.display().to_string());
+                rows.push(SidebarRow::Item {
+                    icon: "\u{f08d}",
+                    label,
+                    path,
                 });
             }
         }
@@ -657,6 +676,44 @@ impl App {
                 self.reload_panel(None);
                 self.info("refreshed");
             }
+            Action::GotoHome => self.goto_checked(config::home_dir()),
+            Action::GotoConfig => self.goto_checked(config::home_dir().join(".config")),
+            Action::GotoDownloads => self.goto_checked(config::home_dir().join("Downloads")),
+            Action::GotoTmp => self.goto_checked(PathBuf::from("/tmp")),
+            Action::GotoRoot => self.goto_checked(PathBuf::from("/")),
+            Action::FollowLink => self.follow_link(),
+            Action::CopyPath => self.copy_paths(),
+            Action::CopyDirPath => self.copy_dirs(),
+            Action::CopyName => self.copy_names(false),
+            Action::CopyStem => self.copy_names(true),
+            Action::CopyCwd => {
+                let cwd = self.panel.cwd.display().to_string();
+                self.copy_text(cwd, "current directory");
+            }
+            Action::CopyUrl => self.copy_urls(false),
+            Action::CopyDirUrl => self.copy_urls(true),
+            Action::DeleteForever => {
+                let indices = self.target_indices(1, false);
+                self.delete_indices(&indices);
+            }
+            Action::Compress => self.compress(),
+            Action::Extract => self.extract(),
+            Action::PinDir => self.toggle_pin(),
+            Action::ToggleFooter => {
+                self.cfg.show_panel_footer_info = !self.cfg.show_panel_footer_info;
+                let value = if self.cfg.show_panel_footer_info { "true" } else { "false" };
+                let _ = std::fs::write(config::toggle_footer_file(), value);
+                self.info(if self.cfg.show_panel_footer_info {
+                    "footer shown"
+                } else {
+                    "footer hidden"
+                });
+            }
+            Action::Help => {
+                if self.modal.is_none() {
+                    self.modal = Some(Modal::help());
+                }
+            }
             Action::Quit => self.should_quit = true,
             Action::Nop => {}
         }
@@ -1103,6 +1160,300 @@ impl App {
         }
     }
 
+    fn goto_checked(&mut self, path: PathBuf) {
+        if path.is_dir() {
+            self.goto_path(path, None);
+        } else {
+            self.error(format!("{} does not exist", path.display()));
+        }
+    }
+
+    fn follow_link(&mut self) {
+        let Some(entry) = self.panel.current().cloned() else {
+            return;
+        };
+        if !entry.is_symlink {
+            self.info("not a symlink");
+            return;
+        }
+        let target = entry.path.canonicalize().unwrap_or_else(|_| entry.path.clone());
+        if target.is_dir() {
+            self.goto_path(target, None);
+        } else {
+            let parent = target
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.panel.cwd.clone());
+            let name = target
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            self.goto_path(parent, Some(&name));
+        }
+    }
+
+    fn copy_targets(&self) -> Vec<PathBuf> {
+        if !self.panel.selected.is_empty() {
+            self.panel
+                .entries
+                .iter()
+                .filter(|e| self.panel.selected.contains(&e.path))
+                .map(|e| e.path.clone())
+                .collect()
+        } else {
+            self.panel.current().map(|e| e.path.clone()).into_iter().collect()
+        }
+    }
+
+    fn copy_text(&mut self, text: String, label: &str) {
+        match clipboard::copy(&text) {
+            Ok(()) => self.info(format!("copied {} ({})", label, text.lines().count())),
+            Err(e) => self.error(format!("copy failed: {e}")),
+        }
+    }
+
+    fn copy_paths(&mut self) {
+        let paths = self.copy_targets();
+        if paths.is_empty() {
+            self.error("nothing to copy");
+            return;
+        }
+        let text = paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.copy_text(text, "path");
+    }
+
+    fn copy_dirs(&mut self) {
+        let paths = self.copy_targets();
+        if paths.is_empty() {
+            self.error("nothing to copy");
+            return;
+        }
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for path in paths {
+            let dir = if path.is_dir() {
+                path
+            } else {
+                path.parent().map(Path::to_path_buf).unwrap_or_default()
+            };
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        let text = dirs
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.copy_text(text, "directory");
+    }
+
+    fn copy_names(&mut self, stem_only: bool) {
+        let paths = self.copy_targets();
+        let names: Vec<String> = paths
+            .iter()
+            .filter_map(|p| {
+                if stem_only {
+                    p.file_stem()
+                } else {
+                    p.file_name()
+                }
+                .map(|s| s.to_string_lossy().to_string())
+            })
+            .collect();
+        if names.is_empty() {
+            self.error("nothing to copy");
+            return;
+        }
+        self.copy_text(names.join("\n"), if stem_only { "name" } else { "filename" });
+    }
+
+    fn copy_urls(&mut self, dirs_only: bool) {
+        let paths = self.copy_targets();
+        if paths.is_empty() {
+            self.error("nothing to copy");
+            return;
+        }
+        let urls: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let target = if dirs_only {
+                    if path.is_dir() {
+                        path.clone()
+                    } else {
+                        path.parent().map(Path::to_path_buf).unwrap_or_default()
+                    }
+                } else {
+                    path.clone()
+                };
+                format!(
+                    "file://{}",
+                    fs::percent_encode(&target.display().to_string())
+                )
+            })
+            .collect();
+        self.copy_text(urls.join("\n"), "URL");
+    }
+
+    fn delete_indices(&mut self, indices: &[usize]) {
+        let paths: Vec<PathBuf> = indices
+            .iter()
+            .filter_map(|&i| self.panel.entries.get(i).map(|e| e.path.clone()))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        match fs::delete_paths(&paths) {
+            Ok(n) => {
+                for path in &paths {
+                    self.panel.selected.remove(path);
+                }
+                self.visual_anchor = None;
+                self.reload_panel(None);
+                self.info(format!("permanently deleted {} item(s)", n));
+            }
+            Err(e) => self.error(format!("delete failed: {e}")),
+        }
+    }
+
+    fn toggle_pin(&mut self) {
+        let cwd = self.panel.cwd.clone();
+        let mut pins = config::load_pinned();
+        if let Some(pos) = pins.iter().position(|p| p == &cwd) {
+            pins.remove(pos);
+            self.info(format!("unpinned {}", cwd.display()));
+        } else {
+            pins.push(cwd.clone());
+            self.info(format!("pinned {}", cwd.display()));
+        }
+        config::save_pinned(&pins);
+        self.sidebar = Sidebar::build();
+    }
+
+    fn compress(&mut self) {
+        let paths = self.copy_targets();
+        if paths.is_empty() {
+            self.error("nothing to compress");
+            return;
+        }
+        let base = paths[0]
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "archive".to_string());
+        let stem = archive_stem(&base)
+            .map(str::to_string)
+            .or_else(|| {
+                Path::new(&base)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| "archive".to_string());
+        let cwd = self.panel.cwd.clone();
+        let dest = fs::unique_dest(&cwd, &format!("{stem}.zip"));
+        let names: Vec<String> = paths
+            .iter()
+            .filter_map(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
+            .collect();
+        let result = if command_exists("7z") {
+            std::process::Command::new("7z")
+                .current_dir(&cwd)
+                .arg("a")
+                .arg("-tzip")
+                .arg("-y")
+                .arg(&dest)
+                .args(&names)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        } else if command_exists("zip") {
+            std::process::Command::new("zip")
+                .current_dir(&cwd)
+                .arg("-r")
+                .arg(&dest)
+                .args(&names)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        } else {
+            self.error("compressing needs 7z or zip");
+            return;
+        };
+        match result {
+            Ok(status) if status.success() => {
+                let name = dest.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                self.reload_panel(Some(&name));
+                self.info(format!("created {}", name));
+            }
+            Ok(_) => self.error("compress failed"),
+            Err(e) => self.error(format!("compress failed: {e}")),
+        }
+    }
+
+    fn extract(&mut self) {
+        let Some(entry) = self.panel.current().cloned() else {
+            return;
+        };
+        if entry.is_dir {
+            self.error("select an archive to extract");
+            return;
+        }
+        let name = entry.name.clone();
+        let Some(stem) = archive_stem(&name) else {
+            self.error(format!("cannot extract {name}: unsupported archive"));
+            return;
+        };
+        let cwd = self.panel.cwd.clone();
+        let out = fs::unique_dest(&cwd, stem);
+        if std::fs::create_dir_all(&out).is_err() {
+            self.error("cannot create the extraction directory");
+            return;
+        }
+        let result = if command_exists("7z") {
+            std::process::Command::new("7z")
+                .arg("x")
+                .arg("-y")
+                .arg(format!("-o{}", out.display()))
+                .arg(&entry.path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        } else if command_exists("unzip") && name.to_lowercase().ends_with(".zip") {
+            std::process::Command::new("unzip")
+                .arg("-q")
+                .arg("-o")
+                .arg(&entry.path)
+                .arg("-d")
+                .arg(&out)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        } else if command_exists("tar") {
+            std::process::Command::new("tar")
+                .arg("-xf")
+                .arg(&entry.path)
+                .arg("-C")
+                .arg(&out)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        } else {
+            self.error("extracting needs 7z, unzip or tar");
+            return;
+        };
+        match result {
+            Ok(status) if status.success() => {
+                let dir = out.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                self.reload_panel(Some(&dir));
+                self.info(format!("extracted into {}", dir));
+            }
+            Ok(_) => self.error("extract failed"),
+            Err(e) => self.error(format!("extract failed: {e}")),
+        }
+    }
+
     fn editor_command(&self) -> Vec<String> {
         let mut editor = self.cfg.editor.trim().to_string();
         if editor.is_empty() {
@@ -1277,6 +1628,11 @@ impl App {
                     self.error(format!("not found: {}", target.display()));
                 }
             }
+            "refresh" | "reload" => {
+                self.reload_panel(None);
+                self.info("refreshed");
+            }
+            "pin" => self.toggle_pin(),
             "hidden" => {
                 self.show_hidden = !self.show_hidden;
                 self.reload_panel(None);
@@ -1292,7 +1648,7 @@ impl App {
             }
             "sort" => self.command_sort(&rest),
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · e edit · . repeat · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · A all · Esc clear · gh hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo · ctrl+r redo · J/K scroll · f preview · o/R sort · / search · : command · s find · z zoxide · gh/home gd/Downloads gt/tmp · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ? help");
             }
             _ => self.error(format!("unknown command: {name}")),
         }
@@ -1484,6 +1840,31 @@ impl App {
             }
         }
     }
+}
+
+fn command_exists(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let candidate = dir.join(name);
+                candidate.is_file()
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn archive_stem(name: &str) -> Option<&str> {
+    const EXTS: &[&str] = &[
+        ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".tbz2", ".txz", ".tzst", ".zip",
+        ".7z", ".rar", ".iso", ".tar", ".gz", ".bz2", ".xz", ".zst",
+    ];
+    let lower = name.to_lowercase();
+    for ext in EXTS {
+        if lower.ends_with(ext) && name.len() > ext.len() {
+            return name.get(..name.len() - ext.len());
+        }
+    }
+    None
 }
 
 fn chafa_art(path: &Path, width: usize, height: usize) -> Vec<String> {

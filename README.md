@@ -34,8 +34,9 @@ editor runs.
 | counts, `gg`, `G` | jump around |
 | `ctrl+d/u`, `ctrl+f/b` | half-page / full-page |
 | `ctrl+o`, `ctrl+i` | jump back / forward through directory history (`ctrl+n` also forward) |
-| `ctrl+e`, `ctrl+y` | scroll the preview |
+| `J`, `K` | scroll the preview down / up |
 | `f` | toggle the preview panel |
+| `F` | toggle the panel footer |
 | `v` | visual mode |
 | `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, `dG`, `dgg`, … |
 | `p` | paste (copy or move) |
@@ -43,17 +44,31 @@ editor runs.
 | `u`, `ctrl+r` | undo, redo |
 | `space`, `A`, `Esc` | toggle one, toggle all, clear selection |
 | `a` | create a file, or a directory when the name ends with `/` |
-| `c` | rename |
+| `r` | rename |
 | `e`, `E` | open the file, or the current directory, in `editor` / `$EDITOR` |
+| `D` | delete permanently (no undo) |
+| `P` | pin / unpin the current directory |
 | `/`, `n`, `N` | search |
 | `:` | command line (`:cd`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
 | `o`, `R` | cycle sort key, reverse sort |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
 | `"a`–`"z` | select register |
 | `s`, `z` | fd finder, zoxide |
+| `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |
 | `Tab` | focus sidebar |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
-| `gh`, `r`, `q` | hidden files, refresh, quit |
+| `?` | help overlay |
+| `ctrl+l`, `q` | refresh, quit |
+
+### Yazi-style prefixes
+
+| Prefix | Keys |
+| --- | --- |
+| `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gt` `/tmp`, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g.` hidden files |
+| `c` | `cc` path, `cd` directory, `cf` filename, `cn` name without extension, `cw` cwd, `cC` file URL, `cD` directory URL |
+
+Copied text goes to `wl-copy`, `xclip` or `xsel` when available, and falls back
+to OSC 52.
 
 ## License
 

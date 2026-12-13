@@ -719,6 +719,7 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let (icon, title) = match app.modal.as_ref() {
         Some(Modal::Zoxide(_)) => (SEARCH_ICON, "Zoxide Navigation"),
         Some(Modal::Find(_)) => (SEARCH_ICON, "Find File"),
+        Some(Modal::Help(_)) => ("?", "Help"),
         None => return,
     };
     let title_line = Line::from(vec![
@@ -759,6 +760,45 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
+    if let Some(Modal::Help(h)) = app.modal.as_ref() {
+        let start_y = sep_y + 1;
+        let rows = popup.bottom().saturating_sub(1).saturating_sub(start_y) as usize;
+        if rows == 0 {
+            return;
+        }
+        let max = crate::modal::HELP.len().saturating_sub(rows);
+        let offset = h.offset.min(max);
+        let key_w = 24usize.min(inner.width.saturating_sub(2) as usize);
+        let desc_w = (inner.width as usize).saturating_sub(key_w + 2);
+        let lines: Vec<Line> = crate::modal::HELP
+            .iter()
+            .skip(offset)
+            .take(rows)
+            .map(|(key, desc)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!(" {:<width$}", key, width = key_w),
+                        Style::default().fg(pal.correct).bg(pal.modal_bg),
+                    ),
+                    Span::styled(
+                        truncate_end(desc, desc_w),
+                        Style::default().fg(pal.modal_fg).bg(pal.modal_bg),
+                    ),
+                ])
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),
+            Rect {
+                x: inner.x,
+                y: start_y,
+                width: inner.width,
+                height: rows as u16,
+            },
+        );
+        return;
+    }
+
     let input_y = inner.y;
     let (query, input_prefix_w, spans) = match app.modal.as_ref() {
         Some(Modal::Zoxide(z)) => {
@@ -794,7 +834,7 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             (f.query.clone(), 5usize, spans)
         }
-        None => return,
+        Some(Modal::Help(_)) | None => return,
     };
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.modal_bg)),
@@ -909,7 +949,7 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
                 }
             }
         }
-        None => {}
+        Some(Modal::Help(_)) | None => {}
     }
     frame.render_widget(
         Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),

@@ -93,6 +93,25 @@ pub enum Action {
     CreateCancel,
     EditFile,
     EditDir,
+    GotoHome,
+    GotoConfig,
+    GotoDownloads,
+    GotoTmp,
+    GotoRoot,
+    FollowLink,
+    CopyPath,
+    CopyDirPath,
+    CopyName,
+    CopyStem,
+    CopyUrl,
+    CopyDirUrl,
+    CopyCwd,
+    DeleteForever,
+    Compress,
+    Extract,
+    ToggleFooter,
+    PinDir,
+    Help,
     SetMark(char),
     JumpMark(char),
     Fd,
@@ -116,6 +135,7 @@ pub struct Vim {
     count: Option<u32>,
     op: Option<Op>,
     g_pending: bool,
+    prefix: Option<char>,
     awaiting_register: bool,
     mark: Option<MarkPending>,
     pub register: Option<char>,
@@ -140,6 +160,7 @@ impl Vim {
             count: None,
             op: None,
             g_pending: false,
+            prefix: None,
             awaiting_register: false,
             mark: None,
             register: None,
@@ -176,6 +197,9 @@ impl Vim {
         if self.g_pending {
             s.push('g');
         }
+        if let Some(c) = self.prefix {
+            s.push(c);
+        }
         if self.awaiting_register {
             s.push('"');
         }
@@ -186,6 +210,7 @@ impl Vim {
         self.count = None;
         self.op = None;
         self.g_pending = false;
+        self.prefix = None;
         self.awaiting_register = false;
         self.mark = None;
     }
@@ -262,14 +287,15 @@ impl Vim {
                 KeyCode::Char('u') => Action::Move(Motion::HalfUp, n),
                 KeyCode::Char('f') => Action::Move(Motion::PageDown, n),
                 KeyCode::Char('b') => Action::Move(Motion::PageUp, n),
-                KeyCode::Char('e') => Action::PreviewScroll(n as i32),
-                KeyCode::Char('y') => Action::PreviewScroll(-(n as i32)),
+                KeyCode::Char('l') => Action::Refresh,
                 KeyCode::Char('r') => Action::Redo,
                 KeyCode::Char('o') => Action::HistoryBack,
                 KeyCode::Char('i') | KeyCode::Char('n') => Action::HistoryForward,
                 KeyCode::Char('j') => Action::Move(Motion::Down, 1),
                 KeyCode::Char('k') => Action::Move(Motion::Up, 1),
                 KeyCode::Char('c') => Action::Quit,
+                KeyCode::Char('a') => Action::Compress,
+                KeyCode::Char('e') => Action::Extract,
                 _ => Action::Nop,
             };
         }
@@ -305,12 +331,13 @@ impl Vim {
                     Action::GotoLine(n)
                 };
             }
-            if key.code == KeyCode::Char('h') {
-                self.reset_pending();
-                return Action::ToggleHidden;
-            }
             self.reset_pending();
             // Fall through: `g` followed by anything else is a no-op prefix.
+        }
+
+        // Yazi-style letter prefixes (g, c, ...).
+        if let Some(prefix) = self.prefix.take() {
+            return self.resolve_prefix(prefix, key);
         }
 
         // An operator is waiting for a motion (dd, d3j, dgg, dG, ...).
@@ -361,7 +388,7 @@ impl Vim {
             KeyCode::Home => Action::Move(Motion::Top, n),
             KeyCode::End => Action::Move(Motion::Bottom, n),
             KeyCode::Char('g') => {
-                self.g_pending = true;
+                self.prefix = Some('g');
                 Action::Nop
             }
             KeyCode::Char('v') | KeyCode::Char('V') => {
@@ -400,7 +427,7 @@ impl Vim {
                     Action::Nop
                 }
             }
-            KeyCode::Char('p') | KeyCode::Char('P') => Action::Paste,
+            KeyCode::Char('p') => Action::Paste,
             KeyCode::Char('u') => Action::Undo,
             KeyCode::Char('a') if self.mode == Mode::Normal => {
                 self.start_input(Mode::Create, String::new());
@@ -408,7 +435,11 @@ impl Vim {
             }
             KeyCode::Char('e') if self.mode == Mode::Normal => Action::EditFile,
             KeyCode::Char('E') if self.mode == Mode::Normal => Action::EditDir,
-            KeyCode::Char('c') => Action::RenameStart,
+            KeyCode::Char('c') if self.mode == Mode::Normal => {
+                self.prefix = Some('c');
+                Action::Nop
+            }
+            KeyCode::Char('r') => Action::RenameStart,
             KeyCode::Char('m') => {
                 self.mark = Some(MarkPending::Set);
                 Action::Nop
@@ -439,8 +470,57 @@ impl Vim {
             KeyCode::Char('o') => Action::SortCycle,
             KeyCode::Char('R') => Action::SortReverse,
             KeyCode::Char('.') if self.mode == Mode::Normal => Action::Repeat,
-            KeyCode::Char('r') => Action::Refresh,
+            KeyCode::Char('D') => Action::DeleteForever,
+            KeyCode::Char('P') => Action::PinDir,
+            KeyCode::Char('F') => Action::ToggleFooter,
+            KeyCode::Char('J') => Action::PreviewScroll(5 * n as i32),
+            KeyCode::Char('K') => Action::PreviewScroll(-(5 * n as i32)),
+            KeyCode::Char('?') => Action::Help,
             KeyCode::Char('q') => Action::Quit,
+            _ => Action::Nop,
+        }
+    }
+
+    fn start_command_prefill(&mut self, prefill: &str) -> Action {
+        self.start_input(Mode::Command, prefill.to_string());
+        self.input_fresh = false;
+        Action::CommandStart
+    }
+
+    fn resolve_prefix(&mut self, prefix: char, key: KeyEvent) -> Action {
+        let KeyCode::Char(c) = key.code else {
+            return Action::Nop;
+        };
+        match prefix {
+            'g' => match c {
+                'g' => {
+                    let n = self.take_count(0);
+                    if n == 0 {
+                        Action::Move(Motion::Top, 1)
+                    } else {
+                        Action::GotoLine(n)
+                    }
+                }
+                'h' => Action::GotoHome,
+                'c' => Action::GotoConfig,
+                'd' => Action::GotoDownloads,
+                't' => Action::GotoTmp,
+                'r' => Action::GotoRoot,
+                'f' => Action::FollowLink,
+                'o' | ' ' => self.start_command_prefill("cd "),
+                '.' => Action::ToggleHidden,
+                _ => Action::Nop,
+            },
+            'c' => match c {
+                'c' => Action::CopyPath,
+                'd' => Action::CopyDirPath,
+                'f' => Action::CopyName,
+                'n' => Action::CopyStem,
+                'C' => Action::CopyUrl,
+                'D' => Action::CopyDirUrl,
+                'w' => Action::CopyCwd,
+                _ => Action::Nop,
+            },
             _ => Action::Nop,
         }
     }
@@ -681,6 +761,25 @@ mod tests {
     }
 
     #[test]
+    fn yazi_prefixes() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('h')), Action::GotoHome);
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('d')), Action::GotoDownloads);
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('t')), Action::GotoTmp);
+
+        assert_eq!(vim.handle(key('c')), Action::Nop);
+        assert_eq!(vim.handle(key('c')), Action::CopyPath);
+        assert_eq!(vim.handle(key('c')), Action::Nop);
+        assert_eq!(vim.handle(key('f')), Action::CopyName);
+
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('.')), Action::ToggleHidden);
+    }
+
+    #[test]
     fn gg_and_g() {
         let mut vim = Vim::new();
         assert_eq!(vim.handle(key('g')), Action::Nop);
@@ -721,11 +820,11 @@ mod tests {
     }
 
     #[test]
-    fn dot_repeats_and_gh_toggles_hidden() {
+    fn dot_repeats_and_g_dot_toggles_hidden() {
         let mut vim = Vim::new();
         assert_eq!(vim.handle(key('.')), Action::Repeat);
         assert_eq!(vim.handle(key('g')), Action::Nop);
-        assert_eq!(vim.handle(key('h')), Action::ToggleHidden);
+        assert_eq!(vim.handle(key('.')), Action::ToggleHidden);
     }
 
     #[test]
