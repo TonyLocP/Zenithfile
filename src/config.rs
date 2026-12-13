@@ -21,6 +21,7 @@ pub fn config_dir() -> PathBuf {
 pub struct Config {
     pub theme: String,
     pub sidebar_width: u16,
+    pub editor: String,
     pub default_open_file_preview: bool,
     pub file_preview_width: u16,
     pub show_panel_footer_info: bool,
@@ -42,6 +43,7 @@ impl Default for Config {
         Self {
             theme: "rose-pine".into(),
             sidebar_width: 20,
+            editor: String::new(),
             default_open_file_preview: true,
             file_preview_width: 0,
             show_panel_footer_info: true,
@@ -81,6 +83,7 @@ impl Config {
         Self {
             theme: s("theme", &d.theme),
             sidebar_width: n("sidebar_width", d.sidebar_width),
+            editor: s("editor", &d.editor),
             default_open_file_preview: b(
                 "default_open_file_preview",
                 d.default_open_file_preview,
@@ -481,6 +484,7 @@ quoted = "a # b"
     fn missing_keys_fall_back_to_defaults() {
         let c = Config::from_map(&parse_simple("theme = \"rose-pine\""));
         assert_eq!(c.sidebar_width, 20);
+        assert_eq!(c.editor, "");
         assert_eq!(c.border_top, "─");
         let t = Theme::from_map(&parse_simple("cursor = \"#112233\""));
         assert_eq!(t.cursor, "#112233");

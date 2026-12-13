@@ -90,6 +90,8 @@ pub enum Action {
     CreateStart,
     CreateCommit(String),
     CreateCancel,
+    EditFile,
+    EditDir,
     SetMark(char),
     JumpMark(char),
     Fd,
@@ -398,6 +400,8 @@ impl Vim {
                 self.start_input(Mode::Create, String::new());
                 Action::CreateStart
             }
+            KeyCode::Char('e') if self.mode == Mode::Normal => Action::EditFile,
+            KeyCode::Char('E') if self.mode == Mode::Normal => Action::EditDir,
             KeyCode::Char('c') => Action::RenameStart,
             KeyCode::Char('m') => {
                 self.mark = Some(MarkPending::Set);

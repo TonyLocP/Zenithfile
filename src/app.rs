@@ -261,6 +261,11 @@ pub enum UndoOp {
     Create { path: PathBuf, is_dir: bool },
 }
 
+pub struct ExternalLaunch {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
 pub struct Message {
     pub text: String,
     pub error: bool,
@@ -289,6 +294,7 @@ pub struct App {
     pub marks: HashMap<char, PathBuf>,
     pub undo: Vec<UndoOp>,
     pub redo: Vec<UndoOp>,
+    pub pending_launch: Option<ExternalLaunch>,
     pub message: Option<Message>,
     pub search_query: Option<String>,
     pub search_origin: Option<usize>,
@@ -332,6 +338,7 @@ impl App {
             marks: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            pending_launch: None,
             message: None,
             search_query: None,
             search_origin: None,
@@ -349,6 +356,10 @@ impl App {
         self.message
             .as_ref()
             .filter(|m| Instant::now() < m.until)
+    }
+
+    pub fn launch_error(&mut self, err: std::io::Error) {
+        self.error(format!("cannot launch editor: {err}"));
     }
 
     fn info(&mut self, text: impl Into<String>) {
@@ -563,6 +574,19 @@ impl App {
             }
             Action::CreateCommit(name) => self.create_item(&name),
             Action::CreateCancel => {}
+            Action::EditFile => {
+                if let Some(entry) = self.panel.current().cloned() {
+                    if entry.is_dir {
+                        self.goto_path(entry.path, None);
+                    } else {
+                        self.edit_path(&entry.path);
+                    }
+                }
+            }
+            Action::EditDir => {
+                let cwd = self.panel.cwd.clone();
+                self.edit_path(&cwd);
+            }
             Action::SetMark(c) => {
                 self.marks.insert(c, self.panel.cwd.clone());
                 self.info(format!("mark '{}' set to {}", c, self.panel.cwd.display()));
@@ -1046,6 +1070,29 @@ impl App {
         }
     }
 
+    fn editor_command(&self) -> Vec<String> {
+        let mut editor = self.cfg.editor.trim().to_string();
+        if editor.is_empty() {
+            editor = std::env::var("EDITOR").unwrap_or_default();
+        }
+        if editor.trim().is_empty() {
+            editor = "nano".to_string();
+        }
+        editor.split_whitespace().map(str::to_string).collect()
+    }
+
+    fn edit_path(&mut self, path: &Path) {
+        let mut words = self.editor_command();
+        if words.is_empty() {
+            self.error("no editor configured");
+            return;
+        }
+        let program = words.remove(0);
+        let mut args = words;
+        args.push(path.display().to_string());
+        self.pending_launch = Some(ExternalLaunch { program, args });
+    }
+
     fn create_item(&mut self, input: &str) {
         let input = input.trim();
         if input.is_empty() {
@@ -1192,7 +1239,7 @@ impl App {
                     self.panel.cwd.join(target)
                 };
                 if target.exists() {
-                    self.goto_path(target, None);
+                    self.edit_path(&target);
                 } else {
                     self.error(format!("not found: {}", target.display()));
                 }
@@ -1212,7 +1259,7 @@ impl App {
             }
             "sort" => self.command_sort(&rest),
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · e edit · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
             }
             _ => self.error(format!("unknown command: {name}")),
         }

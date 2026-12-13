@@ -22,7 +22,9 @@ Release builds are size-tuned (`opt-level = "z"`, fat LTO, `panic = "abort"`,
 symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
 
 Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
-(image previews), `xdg-open` (opening files).
+(image previews), `xdg-open` (Enter on a file). `e` and `E` use `editor` from
+`config.toml`, then `$EDITOR`, then `nano`; the terminal is suspended while the
+editor runs.
 
 ## Keys
 
@@ -40,6 +42,7 @@ Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
 | `u`, `ctrl+r` | undo, redo |
 | `a` | create a file, or a directory when the name ends with `/` |
 | `c` | rename |
+| `e`, `E` | open the file, or the current directory, in `editor` / `$EDITOR` |
 | `/`, `n`, `N` | search |
 | `:` | command line (`:cd`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
 | `o`, `R` | cycle sort key, reverse sort |
