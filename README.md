@@ -45,6 +45,7 @@ Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
 | `"a`–`"z` | select register |
 | `s`, `z` | fd finder, zoxide |
 | `Tab` | focus sidebar |
+| input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
 | `.`, `r`, `q` | hidden files, refresh, quit |
 
 ## License

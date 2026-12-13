@@ -121,6 +121,45 @@ fn highlight_name(
     spans
 }
 
+fn visible_input(input: &str, cursor: usize, budget: usize) -> (String, usize) {
+    if budget == 0 {
+        return (String::new(), 0);
+    }
+    let cursor = cursor.min(input.len());
+    if str_width(input) <= budget {
+        let col = input.get(..cursor).map(str_width).unwrap_or(0);
+        return (input.to_string(), col);
+    }
+    let chars: Vec<(usize, char)> = input.char_indices().collect();
+    let cidx = chars
+        .iter()
+        .position(|&(i, _)| i >= cursor)
+        .unwrap_or(chars.len());
+    let mut start = cidx;
+    let mut w = 0;
+    while start > 0 {
+        let cw = chars[start - 1].1.to_string().width();
+        if w + cw > budget - 1 {
+            break;
+        }
+        w += cw;
+        start -= 1;
+    }
+    let start_byte = chars.get(start).map(|&(i, _)| i).unwrap_or(input.len());
+    let mut out = String::new();
+    let mut used = 0;
+    for &(_, ch) in &chars[start..] {
+        let cw = ch.to_string().width();
+        if used + cw > budget {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    let cursor_col = input.get(start_byte..cursor).map(str_width).unwrap_or(0);
+    (out, cursor_col)
+}
+
 fn truncate_end(s: &str, width: usize) -> String {    if width == 0 {
         return String::new();
     }
@@ -611,14 +650,14 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             _ => "",
         };
         let budget = (area.width as usize).saturating_sub(str_width(mode) + 2 + str_width(prompt));
-        let shown = truncate_end(&app.vim.input, budget);
+        let (shown, cursor_col) =
+            visible_input(&app.vim.input, app.vim.input_cursor(), budget);
         left_spans.push(Span::styled(
             prompt.to_string(),
             Style::default().fg(pal.top_path),
         ));
-        left_spans.push(Span::styled(shown.clone(), Style::default().fg(pal.modal_fg)));
-        let x = area.x
-            + (str_width(mode) + 2 + str_width(prompt) + str_width(&shown)) as u16;
+        left_spans.push(Span::styled(shown, Style::default().fg(pal.modal_fg)));
+        let x = area.x + (str_width(mode) + 2 + str_width(prompt) + cursor_col) as u16;
         frame.set_cursor_position(Position::new(
             x.min(area.right().saturating_sub(1)),
             area.y,

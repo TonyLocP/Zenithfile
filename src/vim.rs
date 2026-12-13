@@ -101,6 +101,7 @@ pub enum Action {
 pub struct Vim {
     pub mode: Mode,
     pub input: String,
+    input_cursor: usize,
     input_fresh: bool,
     count: Option<u32>,
     op: Option<Op>,
@@ -124,6 +125,7 @@ impl Vim {
         Self {
             mode: Mode::Normal,
             input: String::new(),
+            input_cursor: 0,
             input_fresh: false,
             count: None,
             op: None,
@@ -140,6 +142,7 @@ impl Vim {
     pub fn start_input(&mut self, mode: Mode, prefill: String) {
         self.mode = mode;
         self.input_fresh = !prefill.is_empty();
+        self.input_cursor = prefill.len();
         self.input = prefill;
         self.reset_pending();
         self.history_index = match mode {
@@ -149,8 +152,11 @@ impl Vim {
         };
     }
 
-    pub fn pending_display(&self) -> String {
-        let mut s = String::new();
+    pub fn input_cursor(&self) -> usize {
+        self.input_cursor
+    }
+
+    pub fn pending_display(&self) -> String {        let mut s = String::new();
         if let Some(n) = self.count {
             s.push_str(&n.to_string());
         }
@@ -412,6 +418,7 @@ impl Vim {
             let mode = self.mode;
             self.mode = Mode::Normal;
             self.input.clear();
+            self.input_cursor = 0;
             self.input_fresh = false;
             return match mode {
                 Mode::Command => Action::CommandCancel,
@@ -425,6 +432,7 @@ impl Vim {
             let mode = self.mode;
             self.mode = Mode::Normal;
             self.input.clear();
+            self.input_cursor = 0;
             self.input_fresh = false;
             return match mode {
                 Mode::Command => {
@@ -450,26 +458,25 @@ impl Vim {
             return Action::Nop;
         } else if ctrl {
             match key.code {
-                KeyCode::Char('u') => {
-                    self.input.clear();
+                KeyCode::Char('u') => self.delete_before_cursor(),
+                KeyCode::Char('w') => self.delete_word_before_cursor(),
+                KeyCode::Char('k') => {
+                    self.input.truncate(self.input_cursor);
                     self.input_fresh = false;
                 }
-                KeyCode::Char('w') => {
+                KeyCode::Char('a') => {
+                    self.input_cursor = 0;
                     self.input_fresh = false;
-                    while self.input.ends_with(' ') {
-                        self.input.pop();
-                    }
-                    while let Some(c) = self.input.chars().last() {
-                        if c.is_whitespace() {
-                            break;
-                        }
-                        self.input.pop();
-                    }
+                }
+                KeyCode::Char('e') => {
+                    self.input_cursor = self.input.len();
+                    self.input_fresh = false;
                 }
                 KeyCode::Char('c') => {
                     let mode = self.mode;
                     self.mode = Mode::Normal;
                     self.input.clear();
+                    self.input_cursor = 0;
                     self.input_fresh = false;
                     return match mode {
                         Mode::Command => Action::CommandCancel,
@@ -483,20 +490,106 @@ impl Vim {
             return Action::Nop;
         }
         match key.code {
-            KeyCode::Backspace => {
-                self.input.pop();
+            KeyCode::Left => {
+                self.input_cursor = self.prev_boundary(self.input_cursor);
                 self.input_fresh = false;
             }
-            KeyCode::Char(c) => {
-                if self.input_fresh {
-                    self.input.clear();
-                    self.input_fresh = false;
-                }
-                self.input.push(c);
+            KeyCode::Right => {
+                self.input_cursor = self.next_boundary(self.input_cursor);
+                self.input_fresh = false;
             }
+            KeyCode::Home => {
+                self.input_cursor = 0;
+                self.input_fresh = false;
+            }
+            KeyCode::End => {
+                self.input_cursor = self.input.len();
+                self.input_fresh = false;
+            }
+            KeyCode::Backspace => self.backspace(),
+            KeyCode::Delete => self.delete_at_cursor(),
+            KeyCode::Char(c) => self.insert_char(c),
             _ => {}
         }
         Action::Nop
+    }
+
+    fn prev_boundary(&self, i: usize) -> usize {
+        if i == 0 {
+            return 0;
+        }
+        self.input[..i]
+            .char_indices()
+            .last()
+            .map(|(j, _)| j)
+            .unwrap_or(0)
+    }
+
+    fn next_boundary(&self, i: usize) -> usize {
+        if i >= self.input.len() {
+            return self.input.len();
+        }
+        self.input[i..]
+            .char_indices()
+            .nth(1)
+            .map(|(j, _)| i + j)
+            .unwrap_or(self.input.len())
+    }
+
+    fn insert_char(&mut self, c: char) {
+        if self.input_fresh {
+            self.input.clear();
+            self.input_cursor = 0;
+            self.input_fresh = false;
+        }
+        self.input.insert(self.input_cursor, c);
+        self.input_cursor += c.len_utf8();
+    }
+
+    fn backspace(&mut self) {
+        self.input_fresh = false;
+        if self.input_cursor == 0 {
+            return;
+        }
+        let prev = self.prev_boundary(self.input_cursor);
+        self.input.replace_range(prev..self.input_cursor, "");
+        self.input_cursor = prev;
+    }
+
+    fn delete_at_cursor(&mut self) {
+        self.input_fresh = false;
+        if self.input_cursor >= self.input.len() {
+            return;
+        }
+        let next = self.next_boundary(self.input_cursor);
+        self.input.replace_range(self.input_cursor..next, "");
+    }
+
+    fn delete_before_cursor(&mut self) {
+        self.input_fresh = false;
+        self.input.replace_range(..self.input_cursor, "");
+        self.input_cursor = 0;
+    }
+
+    fn delete_word_before_cursor(&mut self) {
+        self.input_fresh = false;
+        let mut i = self.input_cursor;
+        while i > 0 {
+            let prev = self.prev_boundary(i);
+            if !self.input[prev..i].chars().all(char::is_whitespace) {
+                break;
+            }
+            i = prev;
+        }
+        while i > 0 {
+            let prev = self.prev_boundary(i);
+            if self.input[prev..i].chars().all(char::is_whitespace) {
+                break;
+            }
+            i = prev;
+        }
+        self.input.replace_range(i..self.input_cursor, "");
+        self.input_cursor = i;
     }
 
     fn recall_history(&mut self, up: bool) {
@@ -527,6 +620,7 @@ impl Vim {
         };
         self.history_index = Some(new_index);
         self.input = text.unwrap_or_default();
+        self.input_cursor = self.input.len();
         self.input_fresh = false;
     }
 }
@@ -599,5 +693,41 @@ mod tests {
             Action::CommandCommit("q".into())
         );
         assert_eq!(vim.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn command_line_editing() {
+        let mut vim = Vim::new();
+        vim.handle(key(':'));
+        for c in "abc".chars() {
+            vim.handle(key(c));
+        }
+        assert_eq!(vim.input, "abc");
+        vim.handle(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        vim.handle(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        vim.handle(key('X'));
+        assert_eq!(vim.input, "aXbc");
+        vim.handle(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        vim.handle(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+        assert_eq!(vim.input, "Xbc");
+        vim.handle(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        vim.handle(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(vim.input, "Xb");
+        vim.handle(ctrl('w'));
+        assert_eq!(vim.input, "");
+        assert_eq!(vim.input_cursor(), 0);
+    }
+
+    #[test]
+    fn rename_prefill_replaces_until_cursor_moves() {
+        let mut vim = Vim::new();
+        vim.start_input(Mode::Rename, "old".into());
+        vim.handle(key('n'));
+        assert_eq!(vim.input, "n");
+
+        vim.start_input(Mode::Rename, "abc".into());
+        vim.handle(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        vim.handle(key('X'));
+        assert_eq!(vim.input, "abXc");
     }
 }
