@@ -7,6 +7,7 @@ pub enum Mode {
     Command,
     Search,
     Rename,
+    Create,
 }
 
 impl Mode {
@@ -17,6 +18,7 @@ impl Mode {
             Mode::Command => "COMMAND",
             Mode::Search => "SEARCH",
             Mode::Rename => "RENAME",
+            Mode::Create => "NEW",
         }
     }
 }
@@ -85,6 +87,9 @@ pub enum Action {
     RenameStart,
     RenameCommit(String),
     RenameCancel,
+    CreateStart,
+    CreateCommit(String),
+    CreateCancel,
     SetMark(char),
     JumpMark(char),
     Fd,
@@ -197,7 +202,10 @@ impl Vim {
     }
 
     pub fn handle(&mut self, key: KeyEvent) -> Action {
-        if matches!(self.mode, Mode::Command | Mode::Search | Mode::Rename) {
+        if matches!(
+            self.mode,
+            Mode::Command | Mode::Search | Mode::Rename | Mode::Create
+        ) {
             return self.handle_input(key);
         }
 
@@ -282,6 +290,10 @@ impl Vim {
         if self.g_pending {
             self.g_pending = false;
             if key.code == KeyCode::Char('g') {
+                if let Some(op) = self.op.take() {
+                    self.count = None;
+                    return self.op_action(op, u32::MAX, true);
+                }
                 let n = self.take_count(0);
                 return if n == 0 {
                     Action::Move(Motion::Top, 1)
@@ -293,8 +305,12 @@ impl Vim {
             // Fall through: `g` followed by anything else is a no-op prefix.
         }
 
-        // An operator is waiting for a motion (dd, d3j, yy, ...).
+        // An operator is waiting for a motion (dd, d3j, dgg, dG, ...).
         if let Some(op) = self.op {
+            if key.code == KeyCode::Char('g') {
+                self.g_pending = true;
+                return Action::Nop;
+            }
             let n = self.take_count(1);
             let action = match key.code {
                 KeyCode::Char('d') if op == Op::Delete => Some(self.op_action(op, n, false)),
@@ -306,7 +322,7 @@ impl Vim {
                 KeyCode::Char('k') | KeyCode::Up => {
                     Some(self.op_action(op, n.saturating_add(1), true))
                 }
-                KeyCode::Char('G') => Some(self.op_action(op, 0, false)),
+                KeyCode::Char('G') => Some(self.op_action(op, u32::MAX, false)),
                 _ => None,
             };
             self.op = None;
@@ -378,6 +394,10 @@ impl Vim {
             }
             KeyCode::Char('p') | KeyCode::Char('P') => Action::Paste,
             KeyCode::Char('u') => Action::Undo,
+            KeyCode::Char('a') if self.mode == Mode::Normal => {
+                self.start_input(Mode::Create, String::new());
+                Action::CreateStart
+            }
             KeyCode::Char('c') => Action::RenameStart,
             KeyCode::Char('m') => {
                 self.mark = Some(MarkPending::Set);
@@ -426,6 +446,7 @@ impl Vim {
                 Mode::Command => Action::CommandCancel,
                 Mode::Search => Action::SearchCancel,
                 Mode::Rename => Action::RenameCancel,
+                Mode::Create => Action::CreateCancel,
                 _ => Action::Nop,
             };
         }
@@ -451,6 +472,7 @@ impl Vim {
                     Action::SearchCommit(text)
                 }
                 Mode::Rename => Action::RenameCommit(text),
+                Mode::Create => Action::CreateCommit(text),
                 _ => Action::Nop,
             }
         } else if matches!(key.code, KeyCode::Up | KeyCode::Down)
@@ -484,6 +506,7 @@ impl Vim {
                         Mode::Command => Action::CommandCancel,
                         Mode::Search => Action::SearchCancel,
                         Mode::Rename => Action::RenameCancel,
+                        Mode::Create => Action::CreateCancel,
                         _ => Action::Nop,
                     };
                 }
@@ -669,6 +692,18 @@ mod tests {
     }
 
     #[test]
+    fn delete_to_top_and_bottom() {
+        let mut vim = Vim::new();
+        vim.handle(key('d'));
+        assert_eq!(vim.handle(key('G')), Action::Trash(u32::MAX, false));
+
+        let mut vim = Vim::new();
+        vim.handle(key('d'));
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('g')), Action::Trash(u32::MAX, true));
+    }
+
+    #[test]
     fn visual_yank() {
         let mut vim = Vim::new();
         assert_eq!(vim.handle(key('v')), Action::VisualStart);
@@ -693,6 +728,21 @@ mod tests {
         assert_eq!(
             vim.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             Action::CommandCommit("q".into())
+        );
+        assert_eq!(vim.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn create_prompt() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('a')), Action::CreateStart);
+        assert_eq!(vim.mode, Mode::Create);
+        for c in "new.txt".chars() {
+            vim.handle(key(c));
+        }
+        assert_eq!(
+            vim.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::CreateCommit("new.txt".into())
         );
         assert_eq!(vim.mode, Mode::Normal);
     }

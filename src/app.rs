@@ -558,6 +558,11 @@ impl App {
             }
             Action::RenameCommit(new_name) => self.rename_current(&new_name),
             Action::RenameCancel => {}
+            Action::CreateStart => {
+                self.info("new file; end the name with / to create a directory");
+            }
+            Action::CreateCommit(name) => self.create_item(&name),
+            Action::CreateCancel => {}
             Action::SetMark(c) => {
                 self.marks.insert(c, self.panel.cwd.clone());
                 self.info(format!("mark '{}' set to {}", c, self.panel.cwd.display()));
@@ -1041,6 +1046,38 @@ impl App {
         }
     }
 
+    fn create_item(&mut self, input: &str) {
+        let input = input.trim();
+        if input.is_empty() {
+            self.error("create cancelled: empty name");
+            return;
+        }
+        let is_dir = input.ends_with('/');
+        let name = input.trim_end_matches('/');
+        if name.is_empty() {
+            self.error("create cancelled: empty name");
+            return;
+        }
+        let path = self.panel.cwd.join(name);
+        if path.exists() {
+            self.error(format!("{} already exists", name));
+            return;
+        }
+        let result = if is_dir {
+            fs::create_dir(&self.panel.cwd, name)
+        } else {
+            fs::create_file(&self.panel.cwd, name)
+        };
+        match result {
+            Ok(path) => {
+                self.push_undo(UndoOp::Create { path, is_dir });
+                self.reload_panel(Some(name));
+                self.info(format!("created {}{}", name, if is_dir { "/" } else { "" }));
+            }
+            Err(e) => self.error(format!("create failed: {e}")),
+        }
+    }
+
     fn rename_current(&mut self, new_name: &str) {
         let new_name = new_name.trim();
         if new_name.is_empty() {
@@ -1175,7 +1212,7 @@ impl App {
             }
             "sort" => self.command_sort(&rest),
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
             }
             _ => self.error(format!("unknown command: {name}")),
         }

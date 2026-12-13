@@ -604,6 +604,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         crate::vim::Mode::Command => pal.top_path,
         crate::vim::Mode::Search => pal.correct,
         crate::vim::Mode::Rename => pal.error,
+        crate::vim::Mode::Create => pal.correct,
     };
     let mut right = String::new();
     let pending = app.vim.pending_display();
@@ -640,13 +641,17 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     ];
     let input_mode = matches!(
         app.vim.mode,
-        crate::vim::Mode::Command | crate::vim::Mode::Search | crate::vim::Mode::Rename
+        crate::vim::Mode::Command
+            | crate::vim::Mode::Search
+            | crate::vim::Mode::Rename
+            | crate::vim::Mode::Create
     );
     if input_mode {
         let prompt = match app.vim.mode {
             crate::vim::Mode::Command => ":",
             crate::vim::Mode::Search => "/",
             crate::vim::Mode::Rename => "rename: ",
+            crate::vim::Mode::Create => "new: ",
             _ => "",
         };
         let budget = (area.width as usize).saturating_sub(str_width(mode) + 2 + str_width(prompt));

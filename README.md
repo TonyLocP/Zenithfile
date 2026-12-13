@@ -35,9 +35,11 @@ Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
 | `ctrl+e`, `ctrl+y` | scroll the preview |
 | `f` | toggle the preview panel |
 | `v` | visual mode |
-| `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, … |
+| `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, `dG`, `dgg`, … |
 | `p` | paste (copy or move) |
 | `u`, `ctrl+r` | undo, redo |
+| `a` | create a file, or a directory when the name ends with `/` |
+| `c` | rename |
 | `/`, `n`, `N` | search |
 | `:` | command line (`:cd`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
 | `o`, `R` | cycle sort key, reverse sort |
