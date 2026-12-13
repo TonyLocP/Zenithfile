@@ -6,6 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::symbols::border::Set as BorderSet;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 
 pub struct Panel {
@@ -227,7 +228,10 @@ pub enum PreviewKind {
     Text(Vec<String>),
     Dir(Vec<Entry>),
     Info(Vec<String>),
-    Image(String),
+    Image {
+        info: String,
+        art: Vec<String>,
+    },
 }
 
 impl Preview {
@@ -269,6 +273,8 @@ pub struct App {
     pub preview_open: bool,
     pub preview_offset: usize,
     pub preview_view_height: usize,
+    pub preview_view_width: usize,
+    image_art_key: Option<(PathBuf, usize, usize)>,
     pub show_hidden: bool,
     pub sidebar: Sidebar,
     pub focus_sidebar: bool,
@@ -309,6 +315,8 @@ impl App {
             preview_path: None,
             preview_offset: 0,
             preview_view_height: 0,
+            preview_view_width: 0,
+            image_art_key: None,
             show_hidden,
             sidebar,
             focus_sidebar: false,
@@ -355,6 +363,36 @@ impl App {
     pub fn tick(&mut self) {
         if let Some(modal) = self.modal.as_mut() {
             modal.tick();
+        }
+        self.render_image_preview();
+    }
+
+    fn render_image_preview(&mut self) {
+        if !self.preview_open || self.preview_view_width == 0 || self.preview_view_height == 0 {
+            return;
+        }
+        let Some(path) = self.preview_path.clone() else {
+            return;
+        };
+        if !matches!(self.preview.kind, PreviewKind::Image { .. }) {
+            return;
+        }
+        let key = (
+            path.clone(),
+            self.preview_view_width,
+            self.preview_view_height,
+        );
+        if self.image_art_key.as_ref() == Some(&key) {
+            return;
+        }
+        let art = chafa_art(
+            &path,
+            self.preview_view_width.saturating_sub(1),
+            self.preview_view_height,
+        );
+        self.image_art_key = Some(key);
+        if let PreviewKind::Image { art: slot, .. } = &mut self.preview.kind {
+            *slot = art;
         }
     }
 
@@ -539,6 +577,10 @@ impl App {
                     }
                     self.set_cursor((self.panel.cursor + 1).min(self.panel.entries.len().saturating_sub(1)));
                 }
+            }
+            Action::TogglePreview => {
+                self.preview_open = !self.preview_open;
+                self.image_art_key = None;
             }
             Action::ToggleHidden => {
                 self.show_hidden = !self.show_hidden;
@@ -975,7 +1017,7 @@ impl App {
                 self.info(cwd);
             }
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · u undo · ctrl+e/y preview · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · u undo · ctrl+e/y preview · f toggle preview · / search · : command · s find · z zoxide · m/' marks · space select · . hidden");
             }
             _ => self.error(format!("unknown command: {name}")),
         }
@@ -1078,7 +1120,7 @@ impl App {
             PreviewKind::Text(v) => v.len(),
             PreviewKind::Dir(v) => v.len().max(1),
             PreviewKind::Info(v) => v.len(),
-            PreviewKind::Image(s) => s.lines().count(),
+            PreviewKind::Image { art, .. } => art.len().max(1),
         }
     }
 
@@ -1093,7 +1135,8 @@ impl App {
         self.preview_offset = next as usize;
     }
 
-    fn refresh_preview(&mut self) {        let Some(entry) = self.panel.current().cloned() else {
+    fn refresh_preview(&mut self) {
+        let Some(entry) = self.panel.current().cloned() else {
             self.preview = Preview::none();
             self.preview_path = None;
             return;
@@ -1103,6 +1146,7 @@ impl App {
         }
         self.preview_path = Some(entry.path.clone());
         self.preview_offset = 0;
+        self.image_art_key = None;
         if entry.is_dir {
             let entries = fs::list_dir(&entry.path, self.show_hidden).unwrap_or_default();
             self.preview = Preview {
@@ -1121,11 +1165,14 @@ impl App {
         ];
         if image_exts.contains(&ext.as_str()) {
             self.preview = Preview {
-                kind: PreviewKind::Image(format!(
-                    "{} image\n{}",
-                    ext.to_uppercase(),
-                    fs::human_size(entry.size)
-                )),
+                kind: PreviewKind::Image {
+                    info: format!(
+                        "{} image\n{}",
+                        ext.to_uppercase(),
+                        fs::human_size(entry.size)
+                    ),
+                    art: Vec::new(),
+                },
             };
             return;
         }
@@ -1161,6 +1208,52 @@ impl App {
             }
         }
     }
+}
+
+fn chafa_art(path: &Path, width: usize, height: usize) -> Vec<String> {
+    if width < 4 || height < 2 {
+        return Vec::new();
+    }
+    let size = format!("{width}x{height}");
+    let output = std::process::Command::new("chafa")
+        .args([
+            "-f",
+            "symbols",
+            "-c",
+            "none",
+            "-O",
+            "0",
+            "--polite",
+            "on",
+            "--relative",
+            "off",
+            "--animate",
+            "off",
+            "--probe",
+            "off",
+            "--margin-bottom",
+            "0",
+            "--margin-right",
+            "0",
+            "--label",
+            "off",
+            "--size",
+            &size,
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .take(height)
+        .map(|line| line.trim_end().to_string())
+        .collect()
 }
 
 fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {

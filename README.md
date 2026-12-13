@@ -8,6 +8,8 @@ A vim-flavoured TUI file manager for Linux, inspired by
 - Vim motions, counts, visual mode, operators, registers, marks, search and
   a `:` command line
 - `z` zoxide navigation and `s` fd file finder modals
+- Image previews rendered with [chafa](https://hpjansson.org/chafa/) when it is
+  installed (optional; text previews work without it)
 
 ## Build
 
@@ -19,6 +21,9 @@ cargo build --release
 Release builds are size-tuned (`opt-level = "z"`, fat LTO, `panic = "abort"`,
 symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
 
+Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
+(image previews), `xdg-open` (opening files).
+
 ## Keys
 
 | Key | Action |
@@ -28,6 +33,7 @@ symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
 | `ctrl+d/u`, `ctrl+f/b` | half-page / full-page |
 | `ctrl+o`, `ctrl+i` | jump back / forward through directory history (`ctrl+n` also forward) |
 | `ctrl+e`, `ctrl+y` | scroll the preview |
+| `f` | toggle the preview panel |
 | `v` | visual mode |
 | `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, … |
 | `p` | paste (copy or move) |

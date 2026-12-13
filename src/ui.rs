@@ -416,6 +416,7 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let width = content.width.saturating_sub(1) as usize;
     app.preview_view_height = content.height as usize;
+    app.preview_view_width = content.width as usize;
     let offset = app.preview_offset;
     let height = content.height as usize;
     let mut lines: Vec<Line> = Vec::new();
@@ -442,12 +443,21 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
                 )));
             }
         }
-        PreviewKind::Image(text) => {
-            for line in text.lines().skip(offset).take(height) {
-                lines.push(Line::from(Span::styled(
-                    format!(" \u{f03e} {}", truncate_end(line, width.saturating_sub(2))),
-                    Style::default().fg(pal.top_dir_icon),
-                )));
+        PreviewKind::Image { info, art } => {
+            if art.is_empty() {
+                for line in info.lines().skip(offset).take(height) {
+                    lines.push(Line::from(Span::styled(
+                        format!(" {}", truncate_end(line, width)),
+                        Style::default().fg(pal.panel_fg),
+                    )));
+                }
+            } else {
+                for line in art.iter().skip(offset).take(height) {
+                    lines.push(Line::from(Span::styled(
+                        line.clone(),
+                        Style::default().fg(pal.top_dir_icon).bg(pal.panel_bg),
+                    )));
+                }
             }
         }
         PreviewKind::Dir(entries) => {
