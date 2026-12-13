@@ -331,7 +331,7 @@ pub fn copy_to(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 pub fn trash_paths(paths: &[PathBuf]) -> io::Result<Vec<TrashItem>> {
-    let base = home_dir().join(".local/share/Trash");
+    let base = crate::config::xdg_data_home().join("Trash");
     fs::create_dir_all(base.join("files"))?;
     fs::create_dir_all(base.join("info"))?;
     let date = timestamp();
@@ -372,8 +372,8 @@ pub fn restore_item(item: &TrashItem) -> io::Result<()> {
     }
     move_path(&item.trashed, &item.original)?;
     if let Some(name) = item.trashed.file_name() {
-        let info = home_dir()
-            .join(".local/share/Trash/info")
+        let info = crate::config::xdg_data_home()
+            .join("Trash/info")
             .join(format!("{}.trashinfo", name.to_string_lossy()));
         let _ = fs::remove_file(info);
     }

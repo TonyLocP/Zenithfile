@@ -8,6 +8,7 @@ pub enum Mode {
     Search,
     Rename,
     Create,
+    Shell,
 }
 
 impl Mode {
@@ -19,6 +20,7 @@ impl Mode {
             Mode::Search => "SEARCH",
             Mode::Rename => "RENAME",
             Mode::Create => "NEW",
+            Mode::Shell => "SHELL",
         }
     }
 }
@@ -98,6 +100,7 @@ pub enum Action {
     GotoDownloads,
     GotoTmp,
     GotoRoot,
+    GotoTrash,
     FollowLink,
     CopyPath,
     CopyDirPath,
@@ -112,6 +115,18 @@ pub enum Action {
     ToggleFooter,
     PinDir,
     Help,
+    NewPanel,
+    ClosePanel,
+    NextPanel,
+    PrevPanel,
+    ShellStart,
+    ShellCommit(String),
+    ShellCancel,
+    SortName(bool),
+    SortSize(bool),
+    SortTime(bool),
+    SortExt(bool),
+    FocusSidebar,
     SetMark(char),
     JumpMark(char),
     Fd,
@@ -233,7 +248,7 @@ impl Vim {
     pub fn handle(&mut self, key: KeyEvent) -> Action {
         if matches!(
             self.mode,
-            Mode::Command | Mode::Search | Mode::Rename | Mode::Create
+            Mode::Command | Mode::Search | Mode::Rename | Mode::Create | Mode::Shell
         ) {
             return self.handle_input(key);
         }
@@ -290,7 +305,9 @@ impl Vim {
                 KeyCode::Char('l') => Action::Refresh,
                 KeyCode::Char('r') => Action::Redo,
                 KeyCode::Char('o') => Action::HistoryBack,
-                KeyCode::Char('i') | KeyCode::Char('n') => Action::HistoryForward,
+                KeyCode::Char('i') => Action::HistoryForward,
+                KeyCode::Char('n') => Action::NewPanel,
+                KeyCode::Char('w') => Action::ClosePanel,
                 KeyCode::Char('j') => Action::Move(Motion::Down, 1),
                 KeyCode::Char('k') => Action::Move(Motion::Up, 1),
                 KeyCode::Char('c') => Action::Quit,
@@ -439,6 +456,14 @@ impl Vim {
                 self.prefix = Some('c');
                 Action::Nop
             }
+            KeyCode::Char('t') if self.mode == Mode::Normal => {
+                self.prefix = Some('t');
+                Action::Nop
+            }
+            KeyCode::Char(',') if self.mode == Mode::Normal => {
+                self.prefix = Some(',');
+                Action::Nop
+            }
             KeyCode::Char('r') => Action::RenameStart,
             KeyCode::Char('m') => {
                 self.mark = Some(MarkPending::Set);
@@ -473,9 +498,14 @@ impl Vim {
             KeyCode::Char('D') => Action::DeleteForever,
             KeyCode::Char('P') => Action::PinDir,
             KeyCode::Char('F') => Action::ToggleFooter,
+            KeyCode::Char('S') => Action::FocusSidebar,
             KeyCode::Char('J') => Action::PreviewScroll(5 * n as i32),
             KeyCode::Char('K') => Action::PreviewScroll(-(5 * n as i32)),
-            KeyCode::Char('?') => Action::Help,
+            KeyCode::Char('?') | KeyCode::Char('~') => Action::Help,
+            KeyCode::Char('>') => {
+                self.start_input(Mode::Shell, String::new());
+                Action::ShellStart
+            }
             KeyCode::Char('q') => Action::Quit,
             _ => Action::Nop,
         }
@@ -505,10 +535,30 @@ impl Vim {
                 'c' => Action::GotoConfig,
                 'd' => Action::GotoDownloads,
                 't' => Action::GotoTmp,
+                'T' => Action::GotoTrash,
                 'r' => Action::GotoRoot,
                 'f' => Action::FollowLink,
                 'o' | ' ' => self.start_command_prefill("cd "),
                 '.' => Action::ToggleHidden,
+                _ => Action::Nop,
+            },
+            't' => match c {
+                't' | 'n' => Action::NewPanel,
+                'w' | 'c' => Action::ClosePanel,
+                ']' | 'l' => Action::NextPanel,
+                '[' | 'h' => Action::PrevPanel,
+                _ => Action::Nop,
+            },
+            ',' => match c {
+                'a' => Action::SortName(false),
+                'A' => Action::SortName(true),
+                's' => Action::SortSize(false),
+                'S' => Action::SortSize(true),
+                'm' => Action::SortTime(false),
+                'M' => Action::SortTime(true),
+                'e' => Action::SortExt(false),
+                'E' => Action::SortExt(true),
+                'r' => Action::SortReverse,
                 _ => Action::Nop,
             },
             'c' => match c {
@@ -538,6 +588,7 @@ impl Vim {
                 Mode::Search => Action::SearchCancel,
                 Mode::Rename => Action::RenameCancel,
                 Mode::Create => Action::CreateCancel,
+                Mode::Shell => Action::ShellCancel,
                 _ => Action::Nop,
             };
         }
@@ -564,6 +615,7 @@ impl Vim {
                 }
                 Mode::Rename => Action::RenameCommit(text),
                 Mode::Create => Action::CreateCommit(text),
+                Mode::Shell => Action::ShellCommit(text),
                 _ => Action::Nop,
             }
         } else if matches!(key.code, KeyCode::Up | KeyCode::Down)
@@ -598,6 +650,7 @@ impl Vim {
                         Mode::Search => Action::SearchCancel,
                         Mode::Rename => Action::RenameCancel,
                         Mode::Create => Action::CreateCancel,
+                        Mode::Shell => Action::ShellCancel,
                         _ => Action::Nop,
                     };
                 }
@@ -777,6 +830,20 @@ mod tests {
 
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('.')), Action::ToggleHidden);
+    }
+
+    #[test]
+    fn tab_and_sort_prefixes() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('t')), Action::Nop);
+        assert_eq!(vim.handle(key('t')), Action::NewPanel);
+        assert_eq!(vim.handle(key('t')), Action::Nop);
+        assert_eq!(vim.handle(key('w')), Action::ClosePanel);
+
+        assert_eq!(vim.handle(key(',')), Action::Nop);
+        assert_eq!(vim.handle(key('m')), Action::SortTime(false));
+        assert_eq!(vim.handle(key(',')), Action::Nop);
+        assert_eq!(vim.handle(key('S')), Action::SortSize(true));
     }
 
     #[test]

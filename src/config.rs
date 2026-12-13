@@ -9,11 +9,33 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-pub fn data_dir() -> PathBuf {
+pub fn xdg_data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".local/share"))
-        .join("superfile")
+}
+
+pub fn data_dir() -> PathBuf {
+    xdg_data_home().join("superfile")
+}
+
+pub fn trash_dir() -> PathBuf {
+    xdg_data_home().join("Trash").join("files")
+}
+
+pub fn read_bool_file(path: &std::path::Path, fallback: bool) -> bool {
+    match std::fs::read_to_string(path).ok().as_deref() {
+        Some("true") => true,
+        Some("false") => false,
+        _ => fallback,
+    }
+}
+
+pub fn write_bool_file(path: &std::path::Path, value: bool) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, if value { "true" } else { "false" })
 }
 
 pub fn pinned_file() -> PathBuf {

@@ -33,7 +33,7 @@ editor runs.
 | `h j k l` | parent / down / up / enter |
 | counts, `gg`, `G` | jump around |
 | `ctrl+d/u`, `ctrl+f/b` | half-page / full-page |
-| `ctrl+o`, `ctrl+i` | jump back / forward through directory history (`ctrl+n` also forward) |
+| `ctrl+o`, `ctrl+i` | jump back / forward through directory history |
 | `J`, `K` | scroll the preview down / up |
 | `f` | toggle the preview panel |
 | `F` | toggle the panel footer |
@@ -55,20 +55,26 @@ editor runs.
 | `"a`–`"z` | select register |
 | `s`, `z` | fd finder, zoxide |
 | `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |
-| `Tab` | focus sidebar |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
 | `?` | help overlay |
+| `ctrl+n`, `ctrl+w` | new panel, close panel |
+| `Tab`, `shift+Tab` | next / previous panel |
+| `S` | focus the sidebar (`Esc` returns) |
+| `>` | run a shell command in the current directory |
 | `ctrl+l`, `q` | refresh, quit |
 
 ### Yazi-style prefixes
 
 | Prefix | Keys |
 | --- | --- |
-| `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gt` `/tmp`, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g.` hidden files |
+| `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gt` `/tmp`, `gT` trash, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g.` hidden files |
 | `c` | `cc` path, `cd` directory, `cf` filename, `cn` name without extension, `cw` cwd, `cC` file URL, `cD` directory URL |
+| `t` | `tt`/`tn` new panel, `tw`/`tc` close, `t]` next, `t[` previous |
+| `,` | `,a` name, `,s` size, `,m` time, `,e` extension, uppercase for reverse, `,r` reverse |
 
 Copied text goes to `wl-copy`, `xclip` or `xsel` when available, and falls back
-to OSC 52.
+to OSC 52. The hidden-file and footer toggles persist in Superfile's own
+`toggleDotFile` and `toggleFooter` files, so both programs share the setting.
 
 ## License
 

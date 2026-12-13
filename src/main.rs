@@ -62,6 +62,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bo
             if let Err(err) = run_external(terminal, &launch, enhanced) {
                 app.launch_error(err);
             }
+            app.after_external();
         }
         app.tick();
         if app.should_quit {
@@ -83,7 +84,12 @@ fn run_external(
     }
     let _ = disable_raw_mode();
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen);
-    let result = Command::new(&launch.program).args(&launch.args).status();
+    let mut command = Command::new(&launch.program);
+    command.args(&launch.args);
+    if let Some(cwd) = &launch.cwd {
+        command.current_dir(cwd);
+    }
+    let result = command.status();
     enable_raw_mode()?;
     crossterm::execute!(io::stdout(), EnterAlternateScreen)?;
     terminal.clear()?;

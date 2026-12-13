@@ -283,6 +283,7 @@ pub enum UndoOp {
 pub struct ExternalLaunch {
     pub program: String,
     pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
 }
 
 pub struct Message {
@@ -296,7 +297,8 @@ pub struct App {
     pub palette: Palette,
     pub border: BorderSet,
     pub vim: Vim,
-    pub panel: Panel,
+    pub panels: Vec<Panel>,
+    pub active: usize,
     pub preview: Preview,
     pub preview_path: Option<PathBuf>,
     pub preview_open: bool,
@@ -332,17 +334,26 @@ impl App {
         let border = loaded.config.border_set();
         let cwd = std::env::current_dir().unwrap_or_else(|_| config::home_dir());
         let cwd = cwd.canonicalize().unwrap_or(cwd);
-        let show_hidden = false;
-        let panel = Panel::new(cwd, show_hidden);
-        let panel_cwd = panel.cwd.clone();
+        let panel_cwd = cwd.clone();
         let sidebar = Sidebar::build();
+        let mut cfg = loaded.config;
+        cfg.show_panel_footer_info = config::read_bool_file(
+            &config::toggle_footer_file(),
+            cfg.show_panel_footer_info,
+        );
+        let show_hidden = config::read_bool_file(
+            &config::data_dir().join("toggleDotFile"),
+            false,
+        );
+        let panels = vec![Panel::new(cwd, show_hidden)];
         let mut app = Self {
-            preview_open: loaded.config.default_open_file_preview,
-            cfg: loaded.config,
+            preview_open: cfg.default_open_file_preview,
+            cfg,
             palette,
             border,
             vim: Vim::new(),
-            panel,
+            panels,
+            active: 0,
             preview: Preview::none(),
             preview_path: None,
             preview_offset: 0,
@@ -371,6 +382,14 @@ impl App {
         };
         app.refresh_preview();
         app
+    }
+
+    pub fn panel(&self) -> &Panel {
+        &self.panels[self.active]
+    }
+
+    pub fn panel_mut(&mut self) -> &mut Panel {
+        &mut self.panels[self.active]
     }
 
     pub fn message(&self) -> Option<&Message> {
@@ -445,15 +464,19 @@ impl App {
         }
         if matches!(self.vim.mode, Mode::Normal | Mode::Visual) {
             if key.code == KeyCode::Tab {
-                self.focus_sidebar = !self.focus_sidebar;
+                self.next_panel();
+                return;
+            }
+            if key.code == KeyCode::BackTab {
+                self.prev_panel();
                 return;
             }
             if self.focus_sidebar {
                 self.handle_sidebar_key(key);
                 return;
             }
-            if key.code == KeyCode::Esc && !self.panel.selected.is_empty() {
-                self.panel.selected.clear();
+            if key.code == KeyCode::Esc && !self.panel().selected.is_empty() {
+                self.panel_mut().selected.clear();
                 self.info("selection cleared");
             }
         }
@@ -517,7 +540,7 @@ impl App {
                 let parent = path
                     .parent()
                     .map(Path::to_path_buf)
-                    .unwrap_or_else(|| self.panel.cwd.clone());
+                    .unwrap_or_else(|| self.panel().cwd.clone());
                 self.goto_path(parent, Some(&name));
             }
         }
@@ -528,14 +551,14 @@ impl App {
             Action::Move(motion, n) => self.motion(motion, n),
             Action::GotoLine(n) => {
                 let target = if n == 0 {
-                    self.panel.entries.len().saturating_sub(1)
+                    self.panel().entries.len().saturating_sub(1)
                 } else {
                     (n as usize).saturating_sub(1)
                 };
                 self.set_cursor(target);
             }
             Action::Enter => {
-                if let Some(entry) = self.panel.current().cloned() {
+                if let Some(entry) = self.panel().current().cloned() {
                     if entry.is_dir {
                         self.goto_path(entry.path, None);
                     } else {
@@ -544,9 +567,9 @@ impl App {
                 }
             }
             Action::Parent => {
-                if let Some(parent) = self.panel.cwd.parent().map(Path::to_path_buf) {
+                if let Some(parent) = self.panel().cwd.parent().map(Path::to_path_buf) {
                     let old = self
-                        .panel
+                        .panel()
                         .cwd
                         .file_name()
                         .map(|s| s.to_string_lossy().to_string());
@@ -554,7 +577,7 @@ impl App {
                 }
             }
             Action::VisualStart => {
-                self.visual_anchor = Some(self.panel.cursor);
+                self.visual_anchor = Some(self.panel().cursor);
             }
             Action::VisualExit => {
                 self.visual_anchor = None;
@@ -579,14 +602,14 @@ impl App {
             Action::HistoryBack => self.history_move(true),
             Action::HistoryForward => self.history_move(false),
             Action::SearchStart => {
-                self.search_origin = Some(self.panel.cursor);
+                self.search_origin = Some(self.panel().cursor);
                 self.search_query = None;
             }
             Action::SearchCommit(text) => {
                 if text.trim().is_empty() {
                     self.cancel_search();
                 } else {
-                    let origin = self.search_origin.take().unwrap_or(self.panel.cursor);
+                    let origin = self.search_origin.take().unwrap_or(self.panel().cursor);
                     self.search_query = Some(text);
                     self.jump_to_match_from(origin);
                 }
@@ -598,7 +621,7 @@ impl App {
             Action::CommandCommit(cmd) => self.run_command(&cmd),
             Action::CommandCancel => {}
             Action::RenameStart => {
-                if let Some(entry) = self.panel.current() {
+                if let Some(entry) = self.panel().current() {
                     let name = entry.name.clone();
                     self.vim.start_input(Mode::Rename, name);
                 }
@@ -611,7 +634,7 @@ impl App {
             Action::CreateCommit(name) => self.create_item(&name),
             Action::CreateCancel => {}
             Action::EditFile => {
-                if let Some(entry) = self.panel.current().cloned() {
+                if let Some(entry) = self.panel().current().cloned() {
                     if entry.is_dir {
                         self.goto_path(entry.path, None);
                     } else {
@@ -620,12 +643,12 @@ impl App {
                 }
             }
             Action::EditDir => {
-                let cwd = self.panel.cwd.clone();
+                let cwd = self.panel().cwd.clone();
                 self.edit_path(&cwd);
             }
             Action::SetMark(c) => {
-                self.marks.insert(c, self.panel.cwd.clone());
-                self.info(format!("mark '{}' set to {}", c, self.panel.cwd.display()));
+                self.marks.insert(c, self.panel().cwd.clone());
+                self.info(format!("mark '{}' set to {}", c, self.panel().cwd.display()));
             }
             Action::JumpMark(c) => match self.marks.get(&c).cloned() {
                 Some(path) if path.exists() => self.goto_path(path, None),
@@ -634,7 +657,7 @@ impl App {
             },
             Action::Fd => {
                 if self.modal.is_none() {
-                    self.modal = Some(Modal::find(self.panel.cwd.clone(), self.show_hidden));
+                    self.modal = Some(Modal::find(self.panel().cwd.clone(), self.show_hidden));
                 }
             }
             Action::Zoxide => {
@@ -643,28 +666,35 @@ impl App {
                 }
             }
             Action::ToggleSelect => {
-                if let Some(entry) = self.panel.current() {
+                if let Some(entry) = self.panel().current() {
                     let path = entry.path.clone();
-                    if !self.panel.selected.remove(&path) {
-                        self.panel.selected.insert(path);
+                    let panel = self.panel_mut();
+                    if !panel.selected.remove(&path) {
+                        panel.selected.insert(path);
                     }
-                    self.set_cursor((self.panel.cursor + 1).min(self.panel.entries.len().saturating_sub(1)));
                 }
+                let next = (self.panel().cursor + 1)
+                    .min(self.panel().entries.len().saturating_sub(1));
+                self.set_cursor(next);
             }
             Action::TogglePreview => {
                 self.preview_open = !self.preview_open;
                 self.image_art_key = None;
             }
             Action::SortCycle => {
-                let key = self.panel.sort.next();
-                self.set_sort(key, self.panel.reverse);
+                let key = self.panel().sort.next();
+                self.set_sort(key, self.panel().reverse);
             }
             Action::SortReverse => {
-                self.set_sort(self.panel.sort, !self.panel.reverse);
+                self.set_sort(self.panel().sort, !self.panel().reverse);
             }
             Action::ToggleSelectAll => self.toggle_select_all(),
             Action::ToggleHidden => {
                 self.show_hidden = !self.show_hidden;
+                let _ = config::write_bool_file(
+                    &config::data_dir().join("toggleDotFile"),
+                    self.show_hidden,
+                );
                 self.info(if self.show_hidden {
                     "hidden files shown"
                 } else {
@@ -680,6 +710,11 @@ impl App {
             Action::GotoConfig => self.goto_checked(config::home_dir().join(".config")),
             Action::GotoDownloads => self.goto_checked(config::home_dir().join("Downloads")),
             Action::GotoTmp => self.goto_checked(PathBuf::from("/tmp")),
+            Action::GotoTrash => {
+                let dir = config::trash_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                self.goto_checked(dir);
+            }
             Action::GotoRoot => self.goto_checked(PathBuf::from("/")),
             Action::FollowLink => self.follow_link(),
             Action::CopyPath => self.copy_paths(),
@@ -687,7 +722,7 @@ impl App {
             Action::CopyName => self.copy_names(false),
             Action::CopyStem => self.copy_names(true),
             Action::CopyCwd => {
-                let cwd = self.panel.cwd.display().to_string();
+                let cwd = self.panel().cwd.display().to_string();
                 self.copy_text(cwd, "current directory");
             }
             Action::CopyUrl => self.copy_urls(false),
@@ -701,14 +736,28 @@ impl App {
             Action::PinDir => self.toggle_pin(),
             Action::ToggleFooter => {
                 self.cfg.show_panel_footer_info = !self.cfg.show_panel_footer_info;
-                let value = if self.cfg.show_panel_footer_info { "true" } else { "false" };
-                let _ = std::fs::write(config::toggle_footer_file(), value);
+                let _ = config::write_bool_file(
+                    &config::toggle_footer_file(),
+                    self.cfg.show_panel_footer_info,
+                );
                 self.info(if self.cfg.show_panel_footer_info {
                     "footer shown"
                 } else {
                     "footer hidden"
                 });
             }
+            Action::NewPanel => self.new_panel(),
+            Action::ClosePanel => self.close_panel(),
+            Action::NextPanel => self.next_panel(),
+            Action::PrevPanel => self.prev_panel(),
+            Action::ShellStart => {}
+            Action::ShellCommit(cmd) => self.run_shell(&cmd),
+            Action::ShellCancel => {}
+            Action::SortName(rev) => self.set_sort(fs::SortKey::Name, rev),
+            Action::SortSize(rev) => self.set_sort(fs::SortKey::Size, rev),
+            Action::SortTime(rev) => self.set_sort(fs::SortKey::Time, rev),
+            Action::SortExt(rev) => self.set_sort(fs::SortKey::Ext, rev),
+            Action::FocusSidebar => self.focus_sidebar = true,
             Action::Help => {
                 if self.modal.is_none() {
                     self.modal = Some(Modal::help());
@@ -720,44 +769,46 @@ impl App {
     }
 
     fn motion(&mut self, motion: Motion, n: u32) {
-        let len = self.panel.entries.len();
+        let len = self.panel().entries.len();
         if len == 0 {
             return;
         }
         let n = n.max(1) as usize;
-        let cursor = self.panel.cursor;
-        let half = (self.panel.view_height / 2).max(1);
+        let cursor = self.panel().cursor;
+        let half = (self.panel().view_height / 2).max(1);
         let target = match motion {
             Motion::Up => cursor.saturating_sub(n),
             Motion::Down => (cursor + n).min(len - 1),
             Motion::Top => 0,
-            Motion::Middle => (self.panel.offset + half).min(len - 1),
-            Motion::Bottom => (self.panel.offset + self.panel.view_height.saturating_sub(1)).min(len - 1),
+            Motion::Middle => (self.panel().offset + half).min(len - 1),
+            Motion::Bottom => (self.panel().offset + self.panel().view_height.saturating_sub(1)).min(len - 1),
             Motion::HalfUp => cursor.saturating_sub(half * n),
             Motion::HalfDown => (cursor + half * n).min(len - 1),
-            Motion::PageUp => cursor.saturating_sub(self.panel.view_height.max(1) * n),
-            Motion::PageDown => (cursor + self.panel.view_height.max(1) * n).min(len - 1),
+            Motion::PageUp => cursor.saturating_sub(self.panel().view_height.max(1) * n),
+            Motion::PageDown => (cursor + self.panel().view_height.max(1) * n).min(len - 1),
         };
         self.set_cursor(target);
     }
 
     fn set_cursor(&mut self, idx: usize) {
-        if self.panel.entries.is_empty() {
-            self.panel.cursor = 0;
+        let h = self.panel().view_height.max(1);
+        let panel = self.panel_mut();
+        if panel.entries.is_empty() {
+            panel.cursor = 0;
         } else {
-            self.panel.cursor = idx.min(self.panel.entries.len() - 1);
+            panel.cursor = idx.min(panel.entries.len() - 1);
         }
-        let h = self.panel.view_height.max(1);
-        if self.panel.cursor < self.panel.offset {
-            self.panel.offset = self.panel.cursor;
-        } else if self.panel.cursor >= self.panel.offset + h {
-            self.panel.offset = self.panel.cursor + 1 - h;
+        if panel.cursor < panel.offset {
+            panel.offset = panel.cursor;
+        } else if panel.cursor >= panel.offset + h {
+            panel.offset = panel.cursor + 1 - h;
         }
         self.refresh_preview();
     }
 
     fn reload_panel(&mut self, select: Option<&str>) {
-        self.panel.reload(self.show_hidden, select);
+        let show_hidden = self.show_hidden;
+        self.panel_mut().reload(show_hidden, select);
         self.preview_path = None;
         self.refresh_preview();
     }
@@ -810,18 +861,19 @@ impl App {
             self.error(format!("{} is not a directory", path.display()));
             return;
         }
-        self.panel.cwd = path;
+        self.panel_mut().cwd = path.clone();
         if !self.suppress_history {
             self.history.truncate(self.history_index + 1);
-            if self.history.last() != Some(&self.panel.cwd) {
-                self.history.push(self.panel.cwd.clone());
+            if self.history.last() != Some(&path) {
+                self.history.push(path);
                 self.history_index = self.history.len() - 1;
             }
         }
         self.suppress_history = false;
-        self.panel.cursor = 0;
-        self.panel.offset = 0;
-        self.panel.selected.clear();
+        let panel = self.panel_mut();
+        panel.cursor = 0;
+        panel.offset = 0;
+        panel.selected.clear();
         self.visual_anchor = None;
         self.search_query = None;
         self.search_origin = None;
@@ -832,11 +884,11 @@ impl App {
     }
 
     fn target_indices(&self, n: u32, up: bool) -> Vec<usize> {
-        let len = self.panel.entries.len();
+        let len = self.panel().entries.len();
         if len == 0 {
             return Vec::new();
         }
-        let cursor = self.panel.cursor;
+        let cursor = self.panel().cursor;
         if let Some(anchor) = self.visual_anchor {
             let (lo, hi) = if anchor <= cursor {
                 (anchor, cursor)
@@ -854,13 +906,13 @@ impl App {
             let hi = (cursor + count).min(len - 1);
             return (cursor..=hi).collect();
         }
-        if !self.panel.selected.is_empty() {
+        if !self.panel().selected.is_empty() {
             let mut idx: Vec<usize> = self
-                .panel
+                .panel()
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| self.panel.selected.contains(&e.path))
+                .filter(|(_, e)| self.panel().selected.contains(&e.path))
                 .map(|(i, _)| i)
                 .collect();
             if idx.is_empty() {
@@ -875,7 +927,7 @@ impl App {
     fn trash_indices(&mut self, indices: &[usize]) {
         let paths: Vec<PathBuf> = indices
             .iter()
-            .filter_map(|&i| self.panel.entries.get(i).map(|e| e.path.clone()))
+            .filter_map(|&i| self.panel().entries.get(i).map(|e| e.path.clone()))
             .collect();
         if paths.is_empty() {
             return;
@@ -883,7 +935,7 @@ impl App {
         match fs::trash_paths(&paths) {
             Ok(items) if !items.is_empty() => {
                 for p in &paths {
-                    self.panel.selected.remove(p);
+                    self.panel_mut().selected.remove(p);
                 }
                 let count = items.len();
                 self.push_undo(UndoOp::Trash(items));
@@ -897,24 +949,24 @@ impl App {
     }
 
     fn toggle_select_all(&mut self) {
-        if self.panel.entries.is_empty() {
+        if self.panel().entries.is_empty() {
             return;
         }
-        let paths: Vec<PathBuf> = self.panel.entries.iter().map(|e| e.path.clone()).collect();
-        let all = paths.iter().all(|path| self.panel.selected.contains(path));
+        let paths: Vec<PathBuf> = self.panel().entries.iter().map(|e| e.path.clone()).collect();
+        let all = paths.iter().all(|path| self.panel().selected.contains(path));
         if all {
-            self.panel.selected.clear();
+            self.panel_mut().selected.clear();
             self.info("selection cleared");
         } else {
-            self.panel.selected.extend(paths);
-            self.info(format!("selected {} item(s)", self.panel.entries.len()));
+            self.panel_mut().selected.extend(paths);
+            self.info(format!("selected {} item(s)", self.panel().entries.len()));
         }
     }
 
     fn yank_indices(&mut self, indices: &[usize], cut: bool) {
         let paths: Vec<PathBuf> = indices
             .iter()
-            .filter_map(|&i| self.panel.entries.get(i).map(|e| e.path.clone()))
+            .filter_map(|&i| self.panel().entries.get(i).map(|e| e.path.clone()))
             .collect();
         if paths.is_empty() {
             return;
@@ -932,7 +984,7 @@ impl App {
             }
         }
         if cut {
-            self.panel.selected.clear();
+            self.panel_mut().selected.clear();
         }
         self.visual_anchor = None;
     }
@@ -946,7 +998,7 @@ impl App {
             self.error("register is empty");
             return;
         };
-        let cwd = self.panel.cwd.clone();
+        let cwd = self.panel().cwd.clone();
         let mut paths: Vec<PathBuf> = reg.paths.into_iter().filter(|p| p.exists()).collect();
         if reg.cut {
             paths.retain(|p| p.parent() != Some(cwd.as_path()));
@@ -1160,6 +1212,74 @@ impl App {
         }
     }
 
+    fn run_shell(&mut self, cmd: &str) {
+        let cmd = cmd.trim();
+        if cmd.is_empty() {
+            return;
+        }
+        let cwd = self.panel().cwd.clone();
+        self.pending_launch = Some(ExternalLaunch {
+            program: "sh".to_string(),
+            args: vec!["-c".to_string(), cmd.to_string()],
+            cwd: Some(cwd),
+        });
+        self.info(format!("ran: {cmd}"));
+    }
+
+    pub fn after_external(&mut self) {
+        self.reload_panel(None);
+    }
+
+    fn new_panel(&mut self) {
+        let cwd = self.panel().cwd.clone();
+        let mut panel = Panel::new(cwd, self.show_hidden);
+        panel.sort = self.panel().sort;
+        panel.reverse = self.panel().reverse;
+        panel.reload(self.show_hidden, None);
+        self.panels.push(panel);
+        self.active = self.panels.len() - 1;
+        self.after_panel_switch();
+        self.info(format!("panel {} of {}", self.active + 1, self.panels.len()));
+    }
+
+    fn close_panel(&mut self) {
+        if self.panels.len() <= 1 {
+            self.error("cannot close the last panel");
+            return;
+        }
+        self.panels.remove(self.active);
+        if self.active >= self.panels.len() {
+            self.active = self.panels.len() - 1;
+        }
+        self.after_panel_switch();
+        self.info(format!("panel {} of {}", self.active + 1, self.panels.len()));
+    }
+
+    fn next_panel(&mut self) {
+        if self.panels.len() <= 1 {
+            return;
+        }
+        self.active = (self.active + 1) % self.panels.len();
+        self.after_panel_switch();
+    }
+
+    fn prev_panel(&mut self) {
+        if self.panels.len() <= 1 {
+            return;
+        }
+        self.active = (self.active + self.panels.len() - 1) % self.panels.len();
+        self.after_panel_switch();
+    }
+
+    fn after_panel_switch(&mut self) {
+        self.focus_sidebar = false;
+        self.visual_anchor = None;
+        self.preview_path = None;
+        self.preview_offset = 0;
+        self.image_art_key = None;
+        self.refresh_preview();
+    }
+
     fn goto_checked(&mut self, path: PathBuf) {
         if path.is_dir() {
             self.goto_path(path, None);
@@ -1169,7 +1289,7 @@ impl App {
     }
 
     fn follow_link(&mut self) {
-        let Some(entry) = self.panel.current().cloned() else {
+        let Some(entry) = self.panel().current().cloned() else {
             return;
         };
         if !entry.is_symlink {
@@ -1183,7 +1303,7 @@ impl App {
             let parent = target
                 .parent()
                 .map(Path::to_path_buf)
-                .unwrap_or_else(|| self.panel.cwd.clone());
+                .unwrap_or_else(|| self.panel().cwd.clone());
             let name = target
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
@@ -1193,15 +1313,15 @@ impl App {
     }
 
     fn copy_targets(&self) -> Vec<PathBuf> {
-        if !self.panel.selected.is_empty() {
-            self.panel
+        if !self.panel().selected.is_empty() {
+            self.panel()
                 .entries
                 .iter()
-                .filter(|e| self.panel.selected.contains(&e.path))
+                .filter(|e| self.panel().selected.contains(&e.path))
                 .map(|e| e.path.clone())
                 .collect()
         } else {
-            self.panel.current().map(|e| e.path.clone()).into_iter().collect()
+            self.panel().current().map(|e| e.path.clone()).into_iter().collect()
         }
     }
 
@@ -1301,7 +1421,7 @@ impl App {
     fn delete_indices(&mut self, indices: &[usize]) {
         let paths: Vec<PathBuf> = indices
             .iter()
-            .filter_map(|&i| self.panel.entries.get(i).map(|e| e.path.clone()))
+            .filter_map(|&i| self.panel().entries.get(i).map(|e| e.path.clone()))
             .collect();
         if paths.is_empty() {
             return;
@@ -1309,7 +1429,7 @@ impl App {
         match fs::delete_paths(&paths) {
             Ok(n) => {
                 for path in &paths {
-                    self.panel.selected.remove(path);
+                    self.panel_mut().selected.remove(path);
                 }
                 self.visual_anchor = None;
                 self.reload_panel(None);
@@ -1320,7 +1440,7 @@ impl App {
     }
 
     fn toggle_pin(&mut self) {
-        let cwd = self.panel.cwd.clone();
+        let cwd = self.panel().cwd.clone();
         let mut pins = config::load_pinned();
         if let Some(pos) = pins.iter().position(|p| p == &cwd) {
             pins.remove(pos);
@@ -1351,7 +1471,7 @@ impl App {
                     .map(|s| s.to_string_lossy().to_string())
             })
             .unwrap_or_else(|| "archive".to_string());
-        let cwd = self.panel.cwd.clone();
+        let cwd = self.panel().cwd.clone();
         let dest = fs::unique_dest(&cwd, &format!("{stem}.zip"));
         let names: Vec<String> = paths
             .iter()
@@ -1393,7 +1513,7 @@ impl App {
     }
 
     fn extract(&mut self) {
-        let Some(entry) = self.panel.current().cloned() else {
+        let Some(entry) = self.panel().current().cloned() else {
             return;
         };
         if entry.is_dir {
@@ -1405,7 +1525,7 @@ impl App {
             self.error(format!("cannot extract {name}: unsupported archive"));
             return;
         };
-        let cwd = self.panel.cwd.clone();
+        let cwd = self.panel().cwd.clone();
         let out = fs::unique_dest(&cwd, stem);
         if std::fs::create_dir_all(&out).is_err() {
             self.error("cannot create the extraction directory");
@@ -1474,7 +1594,11 @@ impl App {
         let program = words.remove(0);
         let mut args = words;
         args.push(path.display().to_string());
-        self.pending_launch = Some(ExternalLaunch { program, args });
+        self.pending_launch = Some(ExternalLaunch {
+            program,
+            args,
+            cwd: None,
+        });
     }
 
     fn create_item(&mut self, input: &str) {
@@ -1489,15 +1613,15 @@ impl App {
             self.error("create cancelled: empty name");
             return;
         }
-        let path = self.panel.cwd.join(name);
+        let path = self.panel().cwd.join(name);
         if path.exists() {
             self.error(format!("{} already exists", name));
             return;
         }
         let result = if is_dir {
-            fs::create_dir(&self.panel.cwd, name)
+            fs::create_dir(&self.panel().cwd, name)
         } else {
-            fs::create_file(&self.panel.cwd, name)
+            fs::create_file(&self.panel().cwd, name)
         };
         match result {
             Ok(path) => {
@@ -1515,13 +1639,13 @@ impl App {
             self.error("rename cancelled: empty name");
             return;
         }
-        let Some(entry) = self.panel.current().cloned() else {
+        let Some(entry) = self.panel().current().cloned() else {
             return;
         };
         if new_name == entry.name {
             return;
         }
-        let to = self.panel.cwd.join(new_name);
+        let to = self.panel().cwd.join(new_name);
         if to.exists() {
             self.error(format!("{} already exists", new_name));
             return;
@@ -1540,9 +1664,10 @@ impl App {
     }
 
     fn set_sort(&mut self, key: fs::SortKey, reverse: bool) {
-        let current = self.panel.current().map(|e| e.name.clone());
-        self.panel.sort = key;
-        self.panel.reverse = reverse;
+        let current = self.panel().current().map(|e| e.name.clone());
+        let panel = self.panel_mut();
+        panel.sort = key;
+        panel.reverse = reverse;
         self.reload_panel(current.as_deref());
         self.info(format!(
             "sort: {}{}",
@@ -1554,7 +1679,7 @@ impl App {
     fn command_sort(&mut self, arg: &str) {
         let arg = arg.trim();
         if arg.is_empty() || arg.eq_ignore_ascii_case("reverse") {
-            self.set_sort(self.panel.sort, !self.panel.reverse);
+            self.set_sort(self.panel().sort, !self.panel().reverse);
         } else if let Some(key) = fs::SortKey::parse(arg) {
             self.set_sort(key, false);
         } else {
@@ -1581,7 +1706,7 @@ impl App {
                 let target = if target.is_absolute() {
                     target
                 } else {
-                    self.panel.cwd.join(target)
+                    self.panel().cwd.join(target)
                 };
                 if target.is_dir() {
                     self.goto_path(target, None);
@@ -1595,9 +1720,9 @@ impl App {
                     return;
                 }
                 let result = if name == "mkdir" {
-                    fs::create_dir(&self.panel.cwd, &rest)
+                    fs::create_dir(&self.panel().cwd, &rest)
                 } else {
-                    fs::create_file(&self.panel.cwd, &rest)
+                    fs::create_file(&self.panel().cwd, &rest)
                 };
                 match result {
                     Ok(path) => {
@@ -1620,7 +1745,7 @@ impl App {
                 let target = if target.is_absolute() {
                     target
                 } else {
-                    self.panel.cwd.join(target)
+                    self.panel().cwd.join(target)
                 };
                 if target.exists() {
                     self.edit_path(&target);
@@ -1633,6 +1758,10 @@ impl App {
                 self.info("refreshed");
             }
             "pin" => self.toggle_pin(),
+            "new" | "newpanel" => self.new_panel(),
+            "close" | "closepanel" => self.close_panel(),
+            "next" => self.next_panel(),
+            "prev" => self.prev_panel(),
             "hidden" => {
                 self.show_hidden = !self.show_hidden;
                 self.reload_panel(None);
@@ -1643,7 +1772,7 @@ impl App {
                 });
             }
             "pwd" => {
-                let cwd = self.panel.cwd.display().to_string();
+                let cwd = self.panel().cwd.display().to_string();
                 self.info(cwd);
             }
             "sort" => self.command_sort(&rest),
@@ -1676,7 +1805,7 @@ impl App {
             return;
         }
         self.search_query = Some(query);
-        let origin = self.search_origin.unwrap_or(self.panel.cursor);
+        let origin = self.search_origin.unwrap_or(self.panel().cursor);
         self.jump_to_match_from(origin);
     }
 
@@ -1690,7 +1819,7 @@ impl App {
 
     fn matching_indices(&self, query: &str) -> Vec<usize> {
         let q = query.to_lowercase();
-        self.panel
+        self.panel()
             .entries
             .iter()
             .enumerate()
@@ -1727,7 +1856,7 @@ impl App {
             self.error(format!("no match for /{}", query));
             return;
         }
-        let cursor = self.panel.cursor;
+        let cursor = self.panel().cursor;
         let target = if forward {
             matches
                 .iter()
@@ -1767,7 +1896,7 @@ impl App {
     }
 
     fn refresh_preview(&mut self) {
-        let Some(entry) = self.panel.current().cloned() else {
+        let Some(entry) = self.panel().current().cloned() else {
             self.preview = Preview::none();
             self.preview_path = None;
             return;
@@ -1780,7 +1909,7 @@ impl App {
         self.image_art_key = None;
         if entry.is_dir {
             let mut entries = fs::list_dir(&entry.path, self.show_hidden).unwrap_or_default();
-            fs::sort_entries(&mut entries, self.panel.sort, self.panel.reverse);
+            fs::sort_entries(&mut entries, self.panel().sort, self.panel().reverse);
             self.preview = Preview {
                 kind: PreviewKind::Dir(entries),
             };

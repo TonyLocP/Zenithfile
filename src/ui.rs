@@ -18,8 +18,7 @@ fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb(r, g, b)
 }
 
-fn icon_for(entry: &Entry, app: &App) -> (&'static str, Color) {
-    let pal = &app.palette;
+fn icon_for(entry: &Entry, pal: &crate::config::Palette) -> (&'static str, Color) {
     if entry.is_symlink {
         return if entry.is_dir {
             (LINK_DIR_ICON, pal.top_path)
@@ -78,7 +77,7 @@ fn icon_for(entry: &Entry, app: &App) -> (&'static str, Color) {
         "cpp" | "cc" | "cxx" | "hpp" => ("\u{e646}", rgb(1, 136, 210)),
         "h" => ("\u{f0fd}", rgb(52, 152, 219)),
         "java" => ("\u{e738}", rgb(230, 126, 34)),
-        _ => (FILE_ICON, app.palette.panel_fg),
+        _ => (FILE_ICON, pal.panel_fg),
     }
 }
 
@@ -243,10 +242,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             .min(content_area.width.saturating_sub(20));
         let cols = Layout::horizontal([Constraint::Min(20), Constraint::Length(preview_w)])
             .split(content_area);
-        draw_panel(frame, app, cols[0]);
+        draw_panels(frame, app, cols[0]);
         draw_preview(frame, app, cols[1]);
     } else {
-        draw_panel(frame, app, content_area);
+        draw_panels(frame, app, content_area);
     }
 
     draw_status(frame, app, status);
@@ -256,9 +255,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
-fn panel_title(app: &App, width: u16) -> Line<'static> {
+fn panel_title(app: &App, width: u16, idx: usize) -> Line<'static> {
     let pal = app.palette;
-    let path = app.panel.cwd.display().to_string();
+    let path = app.panels[idx].cwd.display().to_string();
     let available = width.saturating_sub(6) as usize;
     Line::from(vec![
         Span::styled(
@@ -269,14 +268,47 @@ fn panel_title(app: &App, width: u16) -> Line<'static> {
     ])
 }
 
-fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
+fn draw_panels(frame: &mut Frame, app: &mut App, area: Rect) {
+    let n = app.panels.len();
+    if n <= 1 {
+        draw_panel(frame, app, area, 0);
+        return;
+    }
+    let visible = n.min((area.width / 16).max(1) as usize);
+    let start = if app.active >= visible {
+        app.active + 1 - visible
+    } else {
+        0
+    };
+    let widths = vec![Constraint::Ratio(1, visible as u32); visible];
+    let cols = Layout::horizontal(widths).split(area);
+    for (slot, col) in cols.iter().enumerate() {
+        let idx = start + slot;
+        if idx < n {
+            draw_panel(frame, app, *col, idx);
+        }
+    }
+}
+
+fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
     let pal = app.palette;
+    let active = idx == app.active;
+    let search = if active {
+        app.search_query.clone()
+    } else {
+        None
+    };
+    let border_color = if active {
+        pal.panel_border_active
+    } else {
+        pal.panel_border
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_set(app.border)
-        .border_style(Style::default().fg(pal.panel_border_active))
+        .border_style(Style::default().fg(border_color))
         .style(Style::default().bg(pal.panel_bg).fg(pal.panel_fg))
-        .title(panel_title(app, area.width));
+        .title(panel_title(app, area.width, idx));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let footer_h = if app.cfg.show_panel_footer_info && inner.height > 3 {
@@ -285,17 +317,20 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         0
     };
     let list_h = inner.height.saturating_sub(footer_h) as usize;
-    app.panel.view_height = list_h.max(1);
-    if list_h > 0 {
-        if app.panel.cursor < app.panel.offset {
-            app.panel.offset = app.panel.cursor;
-        }
-        if app.panel.cursor >= app.panel.offset + list_h {
-            app.panel.offset = app.panel.cursor + 1 - list_h;
-        }
-        let max_off = app.panel.entries.len().saturating_sub(list_h);
-        if app.panel.offset > max_off {
-            app.panel.offset = max_off;
+    {
+        let panel = &mut app.panels[idx];
+        panel.view_height = list_h.max(1);
+        if list_h > 0 {
+            if panel.cursor < panel.offset {
+                panel.offset = panel.cursor;
+            }
+            if panel.cursor >= panel.offset + list_h {
+                panel.offset = panel.cursor + 1 - list_h;
+            }
+            let max_off = panel.entries.len().saturating_sub(list_h);
+            if panel.offset > max_off {
+                panel.offset = max_off;
+            }
         }
     }
 
@@ -309,9 +344,9 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         width: inner.width,
         height: list_h as u16,
     };
-    if app.panel.entries.is_empty() {
-        let text = app
-            .panel
+    let panel = &app.panels[idx];
+    if panel.entries.is_empty() {
+        let text = panel
             .error
             .clone()
             .unwrap_or_else(|| "empty".to_string());
@@ -321,13 +356,13 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         ));
         frame.render_widget(Paragraph::new(line).style(Style::default().bg(pal.panel_bg)), list_area);
     } else {
-        let end = (app.panel.offset + list_h).min(app.panel.entries.len());
-        let mut lines: Vec<Line> = Vec::with_capacity(end.saturating_sub(app.panel.offset));
-        for i in app.panel.offset..end {
-            let entry = &app.panel.entries[i];
-            let (icon, icon_color) = icon_for(entry, app);
-            let is_cursor = i == app.panel.cursor;
-            let is_selected = app.panel.selected.contains(&entry.path);
+        let end = (panel.offset + list_h).min(panel.entries.len());
+        let mut lines: Vec<Line> = Vec::with_capacity(end.saturating_sub(panel.offset));
+        for i in panel.offset..end {
+            let entry = &panel.entries[i];
+            let (icon, icon_color) = icon_for(entry, &pal);
+            let is_cursor = i == panel.cursor;
+            let is_selected = panel.selected.contains(&entry.path);
             let mut style = Style::default().fg(pal.panel_fg).bg(pal.panel_bg);
             if is_selected {
                 style = style.fg(pal.correct);
@@ -347,7 +382,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
                 ),
                 Span::raw(" "),
             ];
-            match &app.search_query {
+            match &search {
                 Some(q) if !q.is_empty() => {
                     let hi = style.fg(pal.sidebar_sel_fg).add_modifier(Modifier::BOLD);
                     spans.extend(highlight_name(&entry.name, q, style, hi));
@@ -369,20 +404,22 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             width: inner.width,
             height: 1,
         };
-        draw_panel_footer(frame, app, footer_area);
+        draw_panel_footer(frame, panel, pal, footer_area);
     }
 }
 
-fn draw_panel_footer(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_panel_footer(
+    frame: &mut Frame,
+    panel: &crate::app::Panel,
+    pal: crate::config::Palette,
+    area: Rect,
+) {
     if area.width == 0 {
         return;
     }
-    let pal = app.palette;
-    let len = app.panel.entries.len();
+    let len = panel.entries.len();
     let mut left = String::new();
-    if let Some(entry) = app.panel.current() {
-        let (_, color) = icon_for(entry, app);
-        let _ = color;
+    if let Some(entry) = panel.current() {
         left.push(' ');
         left.push_str(&entry.name);
         if !entry.is_dir {
@@ -396,10 +433,10 @@ fn draw_panel_footer(frame: &mut Frame, app: &App, area: Rect) {
         left.push_str("  ");
         left.push_str(&fs::mode_string(entry.mode));
     }
-    let right = if app.panel.selected.is_empty() {
-        format!("{}/{} ", if len == 0 { 0 } else { app.panel.cursor + 1 }, len)
+    let right = if panel.selected.is_empty() {
+        format!("{}/{} ", if len == 0 { 0 } else { panel.cursor + 1 }, len)
     } else {
-        format!("{} selected  {}/{} ", app.panel.selected.len(), app.panel.cursor + 1, len)
+        format!("{} selected  {}/{} ", panel.selected.len(), panel.cursor + 1, len)
     };
     let right_w = str_width(&right);
     let left_budget = area.width.saturating_sub(right_w as u16 + 1) as usize;
@@ -501,7 +538,7 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         PreviewKind::Dir(entries) => {
             for entry in entries.iter().skip(offset).take(height) {
-                let (icon, color) = icon_for(entry, app);
+                let (icon, color) = icon_for(entry, &pal);
                 lines.push(Line::from(vec![
                     Span::raw(" "),
                     Span::styled(icon, Style::default().fg(color)),
@@ -605,6 +642,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         crate::vim::Mode::Search => pal.correct,
         crate::vim::Mode::Rename => pal.error,
         crate::vim::Mode::Create => pal.correct,
+        crate::vim::Mode::Shell => pal.top_path,
     };
     let mut right = String::new();
     let pending = app.vim.pending_display();
@@ -622,12 +660,12 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     }
     right.push_str(&format!(
         "{}/{} ",
-        if app.panel.entries.is_empty() {
+        if app.panels[app.active].entries.is_empty() {
             0
         } else {
-            app.panel.cursor + 1
+            app.panels[app.active].cursor + 1
         },
-        app.panel.entries.len()
+        app.panels[app.active].entries.len()
     ));
     let right_w = str_width(&right);
     let left_budget = area.width.saturating_sub(right_w as u16) as usize;
@@ -645,6 +683,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             | crate::vim::Mode::Search
             | crate::vim::Mode::Rename
             | crate::vim::Mode::Create
+            | crate::vim::Mode::Shell
     );
     if input_mode {
         let prompt = match app.vim.mode {
@@ -652,6 +691,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             crate::vim::Mode::Search => "/",
             crate::vim::Mode::Rename => "rename: ",
             crate::vim::Mode::Create => "new: ",
+            crate::vim::Mode::Shell => "$ ",
             _ => "",
         };
         let budget = (area.width as usize).saturating_sub(str_width(mode) + 2 + str_width(prompt));
@@ -673,7 +713,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(if msg.error { pal.error } else { pal.correct }),
         ));
     } else {
-        let cwd = app.panel.cwd.display().to_string();
+        let cwd = app.panels[app.active].cwd.display().to_string();
         left_spans.push(Span::styled(
             truncate_start(&cwd, left_budget.saturating_sub(str_width(mode) + 3)),
             Style::default().fg(pal.footer_fg),
