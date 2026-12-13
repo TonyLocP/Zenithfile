@@ -433,6 +433,10 @@ impl App {
                 self.handle_sidebar_key(key);
                 return;
             }
+            if key.code == KeyCode::Esc && !self.panel.selected.is_empty() {
+                self.panel.selected.clear();
+                self.info("selection cleared");
+            }
         }
         let action = self.vim.handle(key);
         let in_search = self.vim.mode == Mode::Search;
@@ -639,6 +643,7 @@ impl App {
             Action::SortReverse => {
                 self.set_sort(self.panel.sort, !self.panel.reverse);
             }
+            Action::ToggleSelectAll => self.toggle_select_all(),
             Action::ToggleHidden => {
                 self.show_hidden = !self.show_hidden;
                 self.info(if self.show_hidden {
@@ -831,6 +836,21 @@ impl App {
             }
             Ok(_) => self.error("nothing to trash"),
             Err(e) => self.error(format!("trash failed: {e}")),
+        }
+    }
+
+    fn toggle_select_all(&mut self) {
+        if self.panel.entries.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = self.panel.entries.iter().map(|e| e.path.clone()).collect();
+        let all = paths.iter().all(|path| self.panel.selected.contains(path));
+        if all {
+            self.panel.selected.clear();
+            self.info("selection cleared");
+        } else {
+            self.panel.selected.extend(paths);
+            self.info(format!("selected {} item(s)", self.panel.entries.len()));
         }
     }
 
@@ -1272,7 +1292,7 @@ impl App {
             }
             "sort" => self.command_sort(&rest),
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · e edit · . repeat · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · gh hidden");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · e edit · . repeat · u undo · ctrl+r redo · ctrl+e/y preview · f preview · o/R sort · / search · : command · s find · z zoxide · m/' marks · space select · A all · Esc clear · gh hidden");
             }
             _ => self.error(format!("unknown command: {name}")),
         }

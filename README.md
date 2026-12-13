@@ -41,6 +41,7 @@ editor runs.
 | `p` | paste (copy or move) |
 | `.` | repeat the last trash, cut or paste |
 | `u`, `ctrl+r` | undo, redo |
+| `space`, `A`, `Esc` | toggle one, toggle all, clear selection |
 | `a` | create a file, or a directory when the name ends with `/` |
 | `c` | rename |
 | `e`, `E` | open the file, or the current directory, in `editor` / `$EDITOR` |

@@ -98,6 +98,7 @@ pub enum Action {
     Fd,
     Zoxide,
     ToggleSelect,
+    ToggleSelectAll,
     TogglePreview,
     SortCycle,
     SortReverse,
@@ -433,6 +434,7 @@ impl Vim {
             KeyCode::Char('s') => Action::Fd,
             KeyCode::Char('z') => Action::Zoxide,
             KeyCode::Char(' ') => Action::ToggleSelect,
+            KeyCode::Char('A') if self.mode == Mode::Normal => Action::ToggleSelectAll,
             KeyCode::Char('f') => Action::TogglePreview,
             KeyCode::Char('o') => Action::SortCycle,
             KeyCode::Char('R') => Action::SortReverse,
@@ -710,6 +712,12 @@ mod tests {
         vim.handle(key('d'));
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('g')), Action::Trash(u32::MAX, true));
+    }
+
+    #[test]
+    fn select_all_key() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('A')), Action::ToggleSelectAll);
     }
 
     #[test]
