@@ -22,9 +22,26 @@ Release builds are size-tuned (`opt-level = "z"`, fat LTO, `panic = "abort"`,
 symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
 
 Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
-(image previews), `xdg-open` (Enter on a file). `e` and `E` use `editor` from
-`config.toml`, then `$EDITOR`, then `nano`; the terminal is suspended while the
-editor runs.
+(image previews), `bat` (when `code_previewer = "bat"`), `exiftool` (metadata),
+`xdg-open` (Enter on a file). `e` and `E` use `editor` and `dir_editor` from
+`config.toml`, then `$EDITOR`, then `nano`/`xdg-open`; the terminal is suspended
+while the editor runs.
+
+## Configuration
+
+`spf-rs` reads the same `~/.config/superfile/config.toml` and theme files as
+Superfile. Supported keys:
+
+- editor, dir_editor, `[open_with]`, `default_open_file_preview`,
+  `show_image_preview`, `default_directory`
+- `default_sort_type` (0 name, 1 size, 2 time, 3 type, 4 natural),
+  `sort_order_reversed`, `case_sensitive_sort`, `file_size_use_si`
+- `page_scroll_size`, `file_panel_extra_columns`, `file_panel_name_percent`
+- `nerdfont`, `show_select_icons`, `transparent_background`
+- `enable_file_preview_border`, `file_preview_width`, `code_previewer`
+- `sidebar_width`, `sidebar_sections`, all `border_*` keys
+- `metadata`, `enable_md5_checksum`, `zoxide_support`, `find_file_support`
+- `cd_on_quit`, `show_panel_footer_info`
 
 ## Keys
 

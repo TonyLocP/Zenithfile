@@ -20,6 +20,7 @@ pub struct Panel {
     pub error: Option<String>,
     pub sort: fs::SortKey,
     pub reverse: bool,
+    pub case_sensitive: bool,
 }
 
 impl Panel {
@@ -34,6 +35,7 @@ impl Panel {
             error: None,
             sort: fs::SortKey::Name,
             reverse: false,
+            case_sensitive: false,
         };
         p.reload(show_hidden, None);
         p
@@ -46,7 +48,7 @@ impl Panel {
     fn reload(&mut self, show_hidden: bool, select: Option<&str>) {
         match fs::list_dir(&self.cwd, show_hidden) {
             Ok(mut entries) => {
-                fs::sort_entries(&mut entries, self.sort, self.reverse);
+                fs::sort_entries(&mut entries, self.sort, self.reverse, self.case_sensitive);
                 self.entries = entries;
                 self.error = None;
                 if let Some(name) = select {
@@ -83,7 +85,7 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    fn build() -> Self {
+    fn build(sections: &[String]) -> Self {
         let home = config::home_dir();
         let mut rows = Vec::new();
         let pinned: &[(&str, &str, &str)] = &[
@@ -97,54 +99,63 @@ impl Sidebar {
             ("\u{f03e2}", "Templates", "Templates"),
             ("\u{f0ac}", "PublicShare", "Public"),
         ];
-        for (icon, label, sub) in pinned {
-            let p = if sub.is_empty() { home.clone() } else { home.join(sub) };
-            if p.exists() {
+        let section_on = |name: &str| {
+            sections.is_empty() || sections.iter().any(|s| s.eq_ignore_ascii_case(name))
+        };
+        if section_on("home") {
+            for (icon, label, sub) in pinned {
+                let p = if sub.is_empty() { home.clone() } else { home.join(sub) };
+                if p.exists() {
+                    rows.push(SidebarRow::Item {
+                        icon,
+                        label: (*label).to_string(),
+                        path: p,
+                    });
+                }
+            }
+            let trash = config::trash_dir();
+            if trash.exists() {
                 rows.push(SidebarRow::Item {
-                    icon,
-                    label: (*label).to_string(),
-                    path: p,
+                    icon: "\u{f1f8}",
+                    label: "Trash".to_string(),
+                    path: trash,
                 });
             }
         }
-        let pins = config::load_pinned();
-        if !pins.is_empty() {
-            rows.push(SidebarRow::Header {
-                icon: "\u{f097}",
-                title: "Pinned".to_string(),
-            });
-            for path in pins {
-                let label = path
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.display().to_string());
-                rows.push(SidebarRow::Item {
-                    icon: "\u{f08d}",
-                    label,
-                    path,
+        if section_on("pinned") {
+            let pins = config::load_pinned();
+            if !pins.is_empty() {
+                rows.push(SidebarRow::Header {
+                    icon: "\u{f097}",
+                    title: "Pinned".to_string(),
                 });
+                for path in pins {
+                    let label = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string());
+                    rows.push(SidebarRow::Item {
+                        icon: "\u{f08d}",
+                        label,
+                        path,
+                    });
+                }
             }
         }
-        let trash = home.join(".local/share/Trash/files");
-        if trash.exists() {
-            rows.push(SidebarRow::Item {
-                icon: "\u{f1f8}",
-                label: "Trash".to_string(),
-                path: trash,
-            });
-        }
-        let disks = disk_rows();
-        if !disks.is_empty() {
-            rows.push(SidebarRow::Header {
-                icon: "\u{f11f0}",
-                title: "Disks".to_string(),
-            });
-            for (label, path) in disks {
-                rows.push(SidebarRow::Item {
+        if section_on("disks") {
+            let disks = disk_rows();
+            if !disks.is_empty() {
+                rows.push(SidebarRow::Header {
                     icon: "\u{f11f0}",
-                    label,
-                    path,
+                    title: "Disks".to_string(),
                 });
+                for (label, path) in disks {
+                    rows.push(SidebarRow::Item {
+                        icon: "\u{f11f0}",
+                        label,
+                        path,
+                    });
+                }
             }
         }
         let cursor = rows
@@ -332,9 +343,10 @@ pub struct App {
 impl App {
     pub fn new(start: Option<PathBuf>) -> Self {
         let loaded = config::load();
-        let palette = Palette::from_theme(&loaded.theme);
+        let mut palette = Palette::from_theme(&loaded.theme);
         let border = loaded.config.border_set();
         let fallback = std::env::current_dir().unwrap_or_else(|_| config::home_dir());
+        let default_directory = loaded.config.default_directory.clone();
         let start = start.map(|p| {
             if p.is_absolute() {
                 p
@@ -362,12 +374,23 @@ impl App {
                     .unwrap_or_else(|| fallback.clone());
                 (parent, Some(path.display().to_string()))
             }
+            None if !default_directory.trim().is_empty() && default_directory.trim() != "." => {
+                let configured = PathBuf::from(default_directory.trim());
+                let configured = if configured.is_absolute() {
+                    configured
+                } else {
+                    fallback.join(configured)
+                };
+                (configured, None)
+            }
             None => (fallback, None),
         };
         cwd = cwd.canonicalize().unwrap_or(cwd);
         let panel_cwd = cwd.clone();
-        let sidebar = Sidebar::build();
         let mut cfg = loaded.config;
+        if cfg.transparent_background {
+            palette = palette.transparent();
+        }
         cfg.show_panel_footer_info = config::read_bool_file(
             &config::toggle_footer_file(),
             cfg.show_panel_footer_info,
@@ -376,12 +399,18 @@ impl App {
             &config::data_dir().join("toggleDotFile"),
             false,
         );
+        let sidebar = Sidebar::build(&cfg.sidebar_sections);
         let mut panel = Panel::new(cwd, show_hidden);
-        if let Some(name) = select {
-            if let Some(i) = panel.entries.iter().position(|e| e.name == name) {
-                panel.cursor = i;
-            }
-        }
+        panel.sort = match cfg.default_sort_type {
+            1 => fs::SortKey::Size,
+            2 => fs::SortKey::Time,
+            3 => fs::SortKey::Ext,
+            4 => fs::SortKey::Natural,
+            _ => fs::SortKey::Name,
+        };
+        panel.reverse = cfg.sort_order_reversed;
+        panel.case_sensitive = cfg.case_sensitive_sort;
+        panel.reload(show_hidden, select.as_deref());
         let panels = vec![panel];
         let mut app = Self {
             preview_open: cfg.default_open_file_preview,
@@ -465,6 +494,9 @@ impl App {
     }
 
     fn render_image_preview(&mut self) {
+        if !self.cfg.show_image_preview {
+            return;
+        }
         if !self.preview_open || self.preview_view_width == 0 || self.preview_view_height == 0 {
             return;
         }
@@ -703,7 +735,7 @@ impl App {
                 if self.chooser_file.is_some() {
                     self.choose_paths(&[cwd]);
                 } else {
-                    self.edit_path(&cwd);
+                    self.edit_path_mode(&cwd, true);
                 }
             }
             Action::SetMark(c) => {
@@ -716,12 +748,16 @@ impl App {
                 None => self.error(format!("mark '{}' is not set", c)),
             },
             Action::Fd => {
-                if self.modal.is_none() {
+                if !self.cfg.find_file_support {
+                    self.error("find_file_support is disabled in config.toml");
+                } else if self.modal.is_none() {
                     self.modal = Some(Modal::find(self.panel().cwd.clone(), self.show_hidden));
                 }
             }
             Action::Zoxide => {
-                if self.modal.is_none() {
+                if !self.cfg.zoxide_support {
+                    self.error("zoxide_support is disabled in config.toml");
+                } else if self.modal.is_none() {
                     self.modal = Some(Modal::zoxide());
                 }
             }
@@ -825,12 +861,7 @@ impl App {
                 }
             }
             Action::QuitCd => {
-                let cwd = self.panel().cwd.display().to_string().replace('\'', "'\\''");
-                let path = config::last_dir_file();
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&path, format!("cd '{cwd}'"));
+                self.write_last_dir();
                 self.should_quit = true;
             }
             Action::Help => {
@@ -838,7 +869,12 @@ impl App {
                     self.modal = Some(Modal::help());
                 }
             }
-            Action::Quit => self.should_quit = true,
+            Action::Quit => {
+                if self.cfg.cd_on_quit {
+                    self.write_last_dir();
+                }
+                self.should_quit = true;
+            }
             Action::Nop => {}
         }
     }
@@ -850,7 +886,17 @@ impl App {
         }
         let n = n.max(1) as usize;
         let cursor = self.panel().cursor;
-        let half = (self.panel().view_height / 2).max(1);
+        let custom = self.cfg.page_scroll_size;
+        let half = if custom > 0 {
+            custom
+        } else {
+            (self.panel().view_height / 2).max(1)
+        };
+        let page = if custom > 0 {
+            custom
+        } else {
+            self.panel().view_height.max(1)
+        };
         let target = match motion {
             Motion::Up => cursor.saturating_sub(n),
             Motion::Down => (cursor + n).min(len - 1),
@@ -859,8 +905,8 @@ impl App {
             Motion::Bottom => (self.panel().offset + self.panel().view_height.saturating_sub(1)).min(len - 1),
             Motion::HalfUp => cursor.saturating_sub(half * n),
             Motion::HalfDown => (cursor + half * n).min(len - 1),
-            Motion::PageUp => cursor.saturating_sub(self.panel().view_height.max(1) * n),
-            Motion::PageDown => (cursor + self.panel().view_height.max(1) * n).min(len - 1),
+            Motion::PageUp => cursor.saturating_sub(page * n),
+            Motion::PageDown => (cursor + page * n).min(len - 1),
         };
         self.set_cursor(target);
     }
@@ -1310,6 +1356,7 @@ impl App {
         let mut panel = Panel::new(cwd, self.show_hidden);
         panel.sort = self.panel().sort;
         panel.reverse = self.panel().reverse;
+        panel.case_sensitive = self.cfg.case_sensitive_sort;
         panel.reload(self.show_hidden, None);
         self.panels.push(panel);
         self.active = self.panels.len() - 1;
@@ -1540,7 +1587,8 @@ impl App {
             self.info(format!("pinned {}", cwd.display()));
         }
         config::save_pinned(&pins);
-        self.sidebar = Sidebar::build();
+        let sections = self.cfg.sidebar_sections.clone();
+        self.sidebar = Sidebar::build(&sections);
     }
 
     fn compress(&mut self) {
@@ -1664,19 +1712,40 @@ impl App {
         }
     }
 
-    fn editor_command(&self) -> Vec<String> {
-        let mut editor = self.cfg.editor.trim().to_string();
+    fn write_last_dir(&self) {
+        let cwd = self.panel().cwd.display().to_string().replace('\'', "'\\''");
+        let path = config::last_dir_file();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, format!("cd '{cwd}'"));
+    }
+
+    fn editor_command(&self, dir: bool) -> Vec<String> {
+        let mut editor = if dir {
+            self.cfg.dir_editor.trim().to_string()
+        } else {
+            self.cfg.editor.trim().to_string()
+        };
         if editor.is_empty() {
             editor = std::env::var("EDITOR").unwrap_or_default();
         }
         if editor.trim().is_empty() {
-            editor = "nano".to_string();
+            editor = if dir {
+                "xdg-open".to_string()
+            } else {
+                "nano".to_string()
+            };
         }
         editor.split_whitespace().map(str::to_string).collect()
     }
 
     fn edit_path(&mut self, path: &Path) {
-        let mut words = self.editor_command();
+        self.edit_path_mode(path, false)
+    }
+
+    fn edit_path_mode(&mut self, path: &Path, dir: bool) {
+        let mut words = self.editor_command(dir);
         if words.is_empty() {
             self.error("no editor configured");
             return;
@@ -1879,13 +1948,23 @@ impl App {
     }
 
     fn open_external(&mut self, path: &Path) {
-        let result = std::process::Command::new("xdg-open")
+        let ext = path
+            .extension()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let program = self
+            .cfg
+            .open_with
+            .get(&ext)
+            .cloned()
+            .unwrap_or_else(|| "xdg-open".to_string());
+        let result = std::process::Command::new(&program)
             .arg(path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn();
         match result {
-            Ok(_) => self.info(format!("opened {}", path.display())),
+            Ok(_) => self.info(format!("opened {} with {program}", path.display())),
             Err(e) => self.error(format!("cannot open {}: {e}", path.display())),
         }
     }
@@ -2004,7 +2083,12 @@ impl App {
         self.image_art_key = None;
         if entry.is_dir {
             let mut entries = fs::list_dir(&entry.path, self.show_hidden).unwrap_or_default();
-            fs::sort_entries(&mut entries, self.panel().sort, self.panel().reverse);
+            fs::sort_entries(
+                &mut entries,
+                self.panel().sort,
+                self.panel().reverse,
+                self.panel().case_sensitive,
+            );
             self.preview = Preview {
                 kind: PreviewKind::Dir(entries),
             };
@@ -2019,13 +2103,13 @@ impl App {
         let image_exts = [
             "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "svg", "avif",
         ];
-        if image_exts.contains(&ext.as_str()) {
+        if image_exts.contains(&ext.as_str()) && self.cfg.show_image_preview {
             self.preview = Preview {
                 kind: PreviewKind::Image {
                     info: format!(
                         "{} image\n{}",
                         ext.to_uppercase(),
-                        fs::human_size(entry.size)
+                        fs::human_size_with(entry.size, self.cfg.file_size_use_si)
                     ),
                     art: Vec::new(),
                 },
@@ -2036,13 +2120,22 @@ impl App {
         let info = format!(
             "{}\n{}\n{}\n{}",
             entry.name,
-            fs::human_size(entry.size),
+            fs::human_size_with(entry.size, self.cfg.file_size_use_si),
             if entry.is_symlink { "symlink" } else { "file" },
             entry
                 .modified
                 .map(fs::format_system_time)
                 .unwrap_or_else(|| "unknown".to_string())
         );
+
+        if self.cfg.code_previewer.trim() == "bat" && command_exists("bat") {
+            if let Some(lines) = bat_preview(&entry.path) {
+                self.preview = Preview {
+                    kind: PreviewKind::Text(lines),
+                };
+                return;
+            }
+        }
 
         let data = read_head(&entry.path, 256 * 1024);
         match data {
@@ -2064,6 +2157,28 @@ impl App {
             }
         }
     }
+}
+
+fn bat_preview(path: &Path) -> Option<Vec<String>> {
+    let out = std::process::Command::new("bat")
+        .args([
+            "--style=plain",
+            "--color=never",
+            "--paging=never",
+            "--line-range=:2000",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Some(
+        text.lines()
+            .map(|l| l.replace('\t', "    "))
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn command_exists(name: &str) -> bool {

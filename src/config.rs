@@ -148,6 +148,31 @@ pub struct Config {
     pub theme: String,
     pub sidebar_width: u16,
     pub editor: String,
+    pub dir_editor: String,
+    pub auto_check_update: bool,
+    pub cd_on_quit: bool,
+    pub shell_close_on_success: bool,
+    pub debug: bool,
+    pub ignore_missing_fields: bool,
+    pub code_previewer: String,
+    pub zoxide_support: bool,
+    pub find_file_support: bool,
+    pub show_image_preview: bool,
+    pub default_directory: String,
+    pub file_size_use_si: bool,
+    pub default_sort_type: u8,
+    pub sort_order_reversed: bool,
+    pub case_sensitive_sort: bool,
+    pub page_scroll_size: usize,
+    pub file_panel_extra_columns: u8,
+    pub file_panel_name_percent: u8,
+    pub sidebar_sections: Vec<String>,
+    pub open_with: HashMap<String, String>,
+    pub metadata: bool,
+    pub enable_md5_checksum: bool,
+    pub nerdfont: bool,
+    pub show_select_icons: bool,
+    pub transparent_background: bool,
     pub default_open_file_preview: bool,
     pub file_preview_width: u16,
     pub show_panel_footer_info: bool,
@@ -170,6 +195,31 @@ impl Default for Config {
             theme: "rose-pine".into(),
             sidebar_width: 20,
             editor: String::new(),
+            dir_editor: String::new(),
+            auto_check_update: true,
+            cd_on_quit: false,
+            shell_close_on_success: false,
+            debug: false,
+            ignore_missing_fields: false,
+            code_previewer: String::new(),
+            zoxide_support: false,
+            find_file_support: true,
+            show_image_preview: true,
+            default_directory: ".".into(),
+            file_size_use_si: false,
+            default_sort_type: 0,
+            sort_order_reversed: false,
+            case_sensitive_sort: false,
+            page_scroll_size: 0,
+            file_panel_extra_columns: 0,
+            file_panel_name_percent: 50,
+            sidebar_sections: vec!["home".into(), "pinned".into(), "disks".into()],
+            open_with: HashMap::new(),
+            metadata: false,
+            enable_md5_checksum: false,
+            nerdfont: true,
+            show_select_icons: true,
+            transparent_background: false,
             default_open_file_preview: true,
             file_preview_width: 0,
             show_panel_footer_info: true,
@@ -210,6 +260,43 @@ impl Config {
             theme: s("theme", &d.theme),
             sidebar_width: n("sidebar_width", d.sidebar_width),
             editor: s("editor", &d.editor),
+            dir_editor: s("dir_editor", &d.dir_editor),
+            auto_check_update: b("auto_check_update", d.auto_check_update),
+            cd_on_quit: b("cd_on_quit", d.cd_on_quit),
+            shell_close_on_success: b("shell_close_on_success", d.shell_close_on_success),
+            debug: b("debug", d.debug),
+            ignore_missing_fields: b("ignore_missing_fields", d.ignore_missing_fields),
+            code_previewer: s("code_previewer", &d.code_previewer),
+            zoxide_support: b("zoxide_support", d.zoxide_support),
+            find_file_support: b("find_file_support", d.find_file_support),
+            show_image_preview: b("show_image_preview", d.show_image_preview),
+            default_directory: s("default_directory", &d.default_directory),
+            file_size_use_si: b("file_size_use_si", d.file_size_use_si),
+            default_sort_type: m.get("default_sort_type")
+                .and_then(|v| v.trim().parse::<u8>().ok())
+                .unwrap_or(d.default_sort_type),
+            sort_order_reversed: b("sort_order_reversed", d.sort_order_reversed),
+            case_sensitive_sort: b("case_sensitive_sort", d.case_sensitive_sort),
+            page_scroll_size: m.get("page_scroll_size")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(d.page_scroll_size),
+            file_panel_extra_columns: m.get("file_panel_extra_columns")
+                .and_then(|v| v.trim().parse::<u8>().ok())
+                .unwrap_or(d.file_panel_extra_columns),
+            file_panel_name_percent: m.get("file_panel_name_percent")
+                .and_then(|v| v.trim().parse::<u8>().ok())
+                .unwrap_or(d.file_panel_name_percent),
+            sidebar_sections: m
+                .get("sidebar_sections")
+                .map(|v| parse_list(v))
+                .filter(|v| !v.is_empty())
+                .unwrap_or(d.sidebar_sections.clone()),
+            open_with: HashMap::new(),
+            metadata: b("metadata", d.metadata),
+            enable_md5_checksum: b("enable_md5_checksum", d.enable_md5_checksum),
+            nerdfont: b("nerdfont", d.nerdfont),
+            show_select_icons: b("show_select_icons", d.show_select_icons),
+            transparent_background: b("transparent_background", d.transparent_background),
             default_open_file_preview: b(
                 "default_open_file_preview",
                 d.default_open_file_preview,
@@ -480,6 +567,21 @@ impl Palette {
             dir_icon,
         }
     }
+
+    pub fn transparent(mut self) -> Self {
+        for bg in [
+            &mut self.bg,
+            &mut self.panel_bg,
+            &mut self.item_selected_bg,
+            &mut self.footer_bg,
+            &mut self.sidebar_bg,
+            &mut self.sidebar_sel_bg,
+            &mut self.modal_bg,
+        ] {
+            *bg = Color::Reset;
+        }
+        self
+    }
 }
 
 pub struct LoadedConfig {
@@ -512,6 +614,39 @@ fn parse_simple(src: &str) -> HashMap<String, String> {
             _ => value.to_string(),
         };
         out.insert(key.to_string(), value);
+    }
+    out
+}
+
+fn parse_list(value: &str) -> Vec<String> {
+    let inner = value.trim().trim_start_matches('[').trim_end_matches(']');
+    inner
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').trim_matches('\'').to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn parse_open_with(src: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut active = false;
+    for raw in src.lines() {
+        let line = strip_comment(raw);
+        let line = line.trim();
+        if line.starts_with('[') {
+            active = line.trim_start_matches('[').trim_end_matches(']') == "open_with";
+            continue;
+        }
+        if !active || line.is_empty() {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim().to_lowercase();
+            let value = value.trim().trim_matches('"').trim_matches('\'').to_string();
+            if !key.is_empty() && !value.is_empty() {
+                out.insert(key, value);
+            }
+        }
     }
     out
 }
@@ -573,7 +708,8 @@ pub fn load() -> LoadedConfig {
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("config.toml"));
     let config_src = std::fs::read_to_string(config_path).unwrap_or_default();
-    let config = Config::from_map(&parse_simple(&config_src));
+    let mut config = Config::from_map(&parse_simple(&config_src));
+    config.open_with = parse_open_with(&config_src);
 
     let theme_name = if config.theme.trim().is_empty() {
         "rose-pine"

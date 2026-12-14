@@ -22,6 +22,7 @@ pub enum SortKey {
     Size,
     Time,
     Ext,
+    Natural,
 }
 
 impl SortKey {
@@ -31,6 +32,7 @@ impl SortKey {
             SortKey::Size => "size",
             SortKey::Time => "time",
             SortKey::Ext => "ext",
+            SortKey::Natural => "natural",
         }
     }
 
@@ -40,12 +42,62 @@ impl SortKey {
             "size" => Some(SortKey::Size),
             "time" | "mtime" | "date" => Some(SortKey::Time),
             "ext" | "extension" => Some(SortKey::Ext),
+            "natural" => Some(SortKey::Natural),
             _ => None,
         }
     }
 }
 
-pub fn sort_entries(entries: &mut [Entry], key: SortKey, reverse: bool) {
+fn natural_cmp(a: &str, b: &str, case_sensitive: bool) -> std::cmp::Ordering {
+    let a = if case_sensitive {
+        a.to_string()
+    } else {
+        a.to_lowercase()
+    };
+    let b = if case_sensitive {
+        b.to_string()
+    } else {
+        b.to_lowercase()
+    };
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+    loop {
+        let ac = ai.peek().copied();
+        let bc = bi.peek().copied();
+        match (ac, bc) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ad), Some(bd)) if ad.is_ascii_digit() && bd.is_ascii_digit() => {
+                let mut an = String::new();
+                while let Some(c) = ai.peek().copied().filter(|c| c.is_ascii_digit()) {
+                    an.push(c);
+                    ai.next();
+                }
+                let mut bn = String::new();
+                while let Some(c) = bi.peek().copied().filter(|c| c.is_ascii_digit()) {
+                    bn.push(c);
+                    bi.next();
+                }
+                let an = an.trim_start_matches('0');
+                let bn = bn.trim_start_matches('0');
+                let ord = an.len().cmp(&bn.len()).then_with(|| an.cmp(bn));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(ad), Some(bd)) => {
+                if ad != bd {
+                    return ad.cmp(&bd);
+                }
+                ai.next();
+                bi.next();
+            }
+        }
+    }
+}
+
+pub fn sort_entries(entries: &mut [Entry], key: SortKey, reverse: bool, case_sensitive: bool) {
     let ext = |e: &Entry| {
         e.name
             .rsplit_once('.')
@@ -57,13 +109,19 @@ pub fn sort_entries(entries: &mut [Entry], key: SortKey, reverse: bool) {
         if dirs != std::cmp::Ordering::Equal {
             return dirs;
         }
+        let name_cmp = |a: &Entry, b: &Entry| {
+            if case_sensitive {
+                a.name.cmp(&b.name)
+            } else {
+                a.name.to_lowercase().cmp(&b.name.to_lowercase())
+            }
+        };
         let ord = match key {
-            SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortKey::Name => name_cmp(a, b),
             SortKey::Size => b.size.cmp(&a.size),
             SortKey::Time => b.modified.cmp(&a.modified),
-            SortKey::Ext => ext(a)
-                .cmp(&ext(b))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            SortKey::Ext => ext(a).cmp(&ext(b)).then_with(|| name_cmp(a, b)),
+            SortKey::Natural => natural_cmp(&a.name, &b.name, case_sensitive),
         };
         if reverse {
             ord.reverse()
@@ -126,18 +184,23 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     Ok(out)
 }
 
-pub fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+pub fn human_size_with(bytes: u64, si: bool) -> String {
+    let base = if si { 1000.0 } else { 1024.0 };
+    let units: [&str; 5] = if si {
+        ["B", "kB", "MB", "GB", "TB"]
+    } else {
+        ["B", "KiB", "MiB", "GiB", "TiB"]
+    };
     let mut v = bytes as f64;
     let mut unit = 0;
-    while v >= 1024.0 && unit < UNITS.len() - 1 {
-        v /= 1024.0;
+    while v >= base && unit < units.len() - 1 {
+        v /= base;
         unit += 1;
     }
     if unit == 0 {
         format!("{} B", bytes)
     } else {
-        format!("{:.1} {}", v, UNITS[unit])
+        format!("{:.1} {}", v, units[unit])
     }
 }
 
@@ -490,11 +553,11 @@ mod tests {
             entry("dir", true, 0, 2),
             entry("a.txt", false, 10, 3),
         ];
-        sort_entries(&mut entries, SortKey::Name, false);
+        sort_entries(&mut entries, SortKey::Name, false, false);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["dir", "a.txt", "b.txt"]);
 
-        sort_entries(&mut entries, SortKey::Name, true);
+        sort_entries(&mut entries, SortKey::Name, true, false);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["dir", "b.txt", "a.txt"]);
     }
@@ -506,11 +569,11 @@ mod tests {
             entry("large", false, 40, 1),
             entry("mid", false, 20, 2),
         ];
-        sort_entries(&mut entries, SortKey::Size, false);
+        sort_entries(&mut entries, SortKey::Size, false, false);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["large", "mid", "small"]);
 
-        sort_entries(&mut entries, SortKey::Time, false);
+        sort_entries(&mut entries, SortKey::Time, false, false);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["large", "mid", "small"]);
     }

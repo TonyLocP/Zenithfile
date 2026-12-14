@@ -402,8 +402,8 @@ impl Vim {
             KeyCode::Char('H') => Action::Move(Motion::Top, n),
             KeyCode::Char('M') => Action::Move(Motion::Middle, n),
             KeyCode::Char('L') => Action::Move(Motion::Bottom, n),
-            KeyCode::PageUp => Action::Move(Motion::HalfUp, n),
-            KeyCode::PageDown => Action::Move(Motion::HalfDown, n),
+            KeyCode::PageUp => Action::Move(Motion::PageUp, n),
+            KeyCode::PageDown => Action::Move(Motion::PageDown, n),
             KeyCode::Home => Action::Move(Motion::Top, n),
             KeyCode::End => Action::Move(Motion::Bottom, n),
             KeyCode::Char('g') => {

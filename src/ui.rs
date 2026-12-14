@@ -18,7 +18,10 @@ fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb(r, g, b)
 }
 
-fn icon_for(entry: &Entry, pal: &crate::config::Palette) -> (&'static str, Color) {
+fn icon_for(entry: &Entry, pal: &crate::config::Palette, nerdfont: bool) -> (&'static str, Color) {
+    if !nerdfont {
+        return ("", pal.panel_fg);
+    }
     if entry.is_symlink {
         return if entry.is_dir {
             (LINK_DIR_ICON, pal.top_path)
@@ -259,13 +262,20 @@ fn panel_title(app: &App, width: u16, idx: usize) -> Line<'static> {
     let pal = app.palette;
     let path = app.panels[idx].cwd.display().to_string();
     let available = width.saturating_sub(6) as usize;
-    Line::from(vec![
-        Span::styled(
+    let mut spans = Vec::new();
+    if app.cfg.nerdfont {
+        spans.push(Span::styled(
             format!(" {} ", DIR_ICON),
             Style::default().fg(pal.top_dir_icon),
-        ),
-        Span::styled(truncate_start(&path, available), Style::default().fg(pal.top_path)),
-    ])
+        ));
+    } else {
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled(
+        truncate_start(&path, available),
+        Style::default().fg(pal.top_path),
+    ));
+    Line::from(spans)
 }
 
 fn draw_panels(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -288,6 +298,68 @@ fn draw_panels(frame: &mut Frame, app: &mut App, area: Rect) {
             draw_panel(frame, app, *col, idx);
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum ExtraCol {
+    Size,
+    Time,
+    Perms,
+}
+
+impl ExtraCol {
+    fn width(self) -> usize {
+        match self {
+            ExtraCol::Size => 15,
+            ExtraCol::Time => 18,
+            ExtraCol::Perms => 12,
+        }
+    }
+
+    fn header(self) -> &'static str {
+        match self {
+            ExtraCol::Size => "Size",
+            ExtraCol::Time => "Modify time",
+            ExtraCol::Perms => "Permission",
+        }
+    }
+
+    fn value(self, entry: &Entry, si: bool) -> String {
+        match self {
+            ExtraCol::Size if entry.is_dir => "dir".to_string(),
+            ExtraCol::Size => fs::human_size_with(entry.size, si),
+            ExtraCol::Time => entry
+                .modified
+                .map(fs::format_system_time)
+                .unwrap_or_default(),
+            ExtraCol::Perms => fs::mode_string(entry.mode),
+        }
+    }
+}
+
+fn panel_columns(app: &App, width: u16) -> Vec<ExtraCol> {
+    let count = app.cfg.file_panel_extra_columns.min(3) as usize;
+    if count == 0 || width < 24 {
+        return Vec::new();
+    }
+    let content = width as usize;
+    let ratio = app.cfg.file_panel_name_percent.clamp(25, 100) as usize;
+    let min_name = content * ratio / 100;
+    let mut name = content;
+    let mut cols = Vec::new();
+    for col in [ExtraCol::Size, ExtraCol::Time, ExtraCol::Perms]
+        .into_iter()
+        .take(count)
+    {
+        let need = col.width() + 2;
+        if name.saturating_sub(need) > min_name {
+            name -= need;
+            cols.push(col);
+        } else {
+            break;
+        }
+    }
+    cols
 }
 
 fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
@@ -316,18 +388,22 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
     } else {
         0
     };
+    let columns = panel_columns(app, inner.width);
     let list_h = inner.height.saturating_sub(footer_h) as usize;
+    let header_h = if columns.is_empty() || list_h == 0 { 0 } else { 1 };
+    let entries_h = list_h.saturating_sub(header_h);
+
     {
         let panel = &mut app.panels[idx];
-        panel.view_height = list_h.max(1);
-        if list_h > 0 {
+        panel.view_height = entries_h.max(1);
+        if entries_h > 0 {
             if panel.cursor < panel.offset {
                 panel.offset = panel.cursor;
             }
-            if panel.cursor >= panel.offset + list_h {
-                panel.offset = panel.cursor + 1 - list_h;
+            if panel.cursor >= panel.offset + entries_h {
+                panel.offset = panel.cursor + 1 - entries_h;
             }
-            let max_off = panel.entries.len().saturating_sub(list_h);
+            let max_off = panel.entries.len().saturating_sub(entries_h);
             if panel.offset > max_off {
                 panel.offset = max_off;
             }
@@ -338,13 +414,47 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
         return;
     }
 
+    let select_icons =
+        app.cfg.show_select_icons && app.cfg.nerdfont && !app.panels[idx].selected.is_empty();
+    let prefix_w = if app.cfg.nerdfont { 3 } else { 1 } + if select_icons { 2 } else { 0 };
+    let extra_total: usize = columns.iter().map(|c| c.width() + 2).sum();
+    let name_width = (inner.width as usize).saturating_sub(prefix_w + extra_total);
+    let panel = &app.panels[idx];
+
+    if header_h == 1 {
+        let mut head = String::new();
+        head.push_str(&" ".repeat(prefix_w));
+        head.push_str("Name");
+        let used = 4usize;
+        if name_width > used {
+            head.push_str(&" ".repeat(name_width - used));
+        }
+        for col in &columns {
+            head.push_str("  ");
+            head.push_str(&format!("{:>width$}", col.header(), width = col.width()));
+        }
+        let line = Line::from(Span::styled(
+            truncate_end(&head, inner.width as usize),
+            Style::default().fg(pal.sidebar_title).bg(pal.panel_bg),
+        ));
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(pal.panel_bg)),
+            Rect {
+                x: inner.x,
+                y: inner.y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+    }
+
     let list_area = Rect {
         x: inner.x,
-        y: inner.y,
+        y: inner.y + header_h as u16,
         width: inner.width,
-        height: list_h as u16,
+        height: entries_h as u16,
     };
-    let panel = &app.panels[idx];
+
     if panel.entries.is_empty() {
         let text = panel
             .error
@@ -355,12 +465,12 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
             Style::default().fg(pal.cancel),
         ));
         frame.render_widget(Paragraph::new(line).style(Style::default().bg(pal.panel_bg)), list_area);
-    } else {
-        let end = (panel.offset + list_h).min(panel.entries.len());
+    } else if entries_h > 0 {
+        let end = (panel.offset + entries_h).min(panel.entries.len());
         let mut lines: Vec<Line> = Vec::with_capacity(end.saturating_sub(panel.offset));
         for i in panel.offset..end {
             let entry = &panel.entries[i];
-            let (icon, icon_color) = icon_for(entry, &pal);
+            let (icon, icon_color) = icon_for(entry, &pal, app.cfg.nerdfont);
             let is_cursor = i == panel.cursor;
             let is_selected = panel.selected.contains(&entry.path);
             let mut style = Style::default().fg(pal.panel_fg).bg(pal.panel_bg);
@@ -373,21 +483,46 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
                     .bg(pal.item_selected_bg)
                     .add_modifier(Modifier::BOLD);
             }
-            let name_width = inner.width.saturating_sub(4) as usize;
-            let mut spans = vec![
-                Span::raw(" "),
-                Span::styled(
+            let mut spans = vec![Span::raw(" ")];
+            if app.cfg.nerdfont {
+                spans.push(Span::styled(
                     icon,
                     Style::default().fg(icon_color).bg(style.bg.unwrap_or(pal.panel_bg)),
-                ),
-                Span::raw(" "),
-            ];
+                ));
+                spans.push(Span::raw(" "));
+            }
+            if select_icons {
+                let mark = if is_selected {
+                    "\u{f0856}"
+                } else {
+                    "\u{f0131}"
+                };
+                spans.push(Span::styled(
+                    format!("{mark} "),
+                    Style::default().fg(pal.correct).bg(style.bg.unwrap_or(pal.panel_bg)),
+                ));
+            }
             match &search {
                 Some(q) if !q.is_empty() => {
                     let hi = style.fg(pal.sidebar_sel_fg).add_modifier(Modifier::BOLD);
                     spans.extend(highlight_name(&entry.name, q, style, hi));
                 }
                 _ => spans.push(Span::styled(truncate_end(&entry.name, name_width), style)),
+            }
+            let used = if search.as_ref().is_some_and(|q| !q.is_empty()) {
+                name_width
+            } else {
+                str_width(&truncate_end(&entry.name, name_width))
+            };
+            if used < name_width {
+                spans.push(Span::raw(" ".repeat(name_width - used)));
+            }
+            for col in &columns {
+                spans.push(Span::raw("  "));
+                spans.push(Span::styled(
+                    format!("{:>width$}", col.value(entry, app.cfg.file_size_use_si), width = col.width()),
+                    style,
+                ));
             }
             lines.push(Line::from(spans));
         }
@@ -404,7 +539,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
             width: inner.width,
             height: 1,
         };
-        draw_panel_footer(frame, panel, pal, footer_area);
+        draw_panel_footer(frame, panel, pal, footer_area, app.cfg.file_size_use_si);
     }
 }
 
@@ -413,6 +548,7 @@ fn draw_panel_footer(
     panel: &crate::app::Panel,
     pal: crate::config::Palette,
     area: Rect,
+    si: bool,
 ) {
     if area.width == 0 {
         return;
@@ -424,7 +560,7 @@ fn draw_panel_footer(
         left.push_str(&entry.name);
         if !entry.is_dir {
             left.push_str("  ");
-            left.push_str(&fs::human_size(entry.size));
+            left.push_str(&fs::human_size_with(entry.size, si));
         }
         if let Some(m) = entry.modified {
             left.push_str("  ");
@@ -538,20 +674,21 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         PreviewKind::Dir(entries) => {
             for entry in entries.iter().skip(offset).take(height) {
-                let (icon, color) = icon_for(entry, &pal);
-                lines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(icon, Style::default().fg(color)),
-                    Span::raw(" "),
-                    Span::styled(
-                        truncate_end(&entry.name, width.saturating_sub(2)),
-                        Style::default().fg(if entry.is_dir {
-                            pal.dir_icon
-                        } else {
-                            pal.panel_fg
-                        }),
-                    ),
-                ]));
+                let (icon, color) = icon_for(entry, &pal, app.cfg.nerdfont);
+                let mut spans = vec![Span::raw(" ")];
+                if app.cfg.nerdfont {
+                    spans.push(Span::styled(icon, Style::default().fg(color)));
+                    spans.push(Span::raw(" "));
+                }
+                spans.push(Span::styled(
+                    truncate_end(&entry.name, width.saturating_sub(2)),
+                    Style::default().fg(if entry.is_dir {
+                        pal.dir_icon
+                    } else {
+                        pal.panel_fg
+                    }),
+                ));
+                lines.push(Line::from(spans));
             }
             if lines.is_empty() {
                 lines.push(Line::from(Span::styled(
@@ -587,7 +724,11 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     for (i, row) in app.sidebar.rows.iter().enumerate().take(inner.height as usize) {
         match row {
             SidebarRow::Header { icon, title } => {
-                let prefix = format!(" {} {} ", icon, title);
+                let prefix = if app.cfg.nerdfont {
+                    format!(" {} {} ", icon, title)
+                } else {
+                    format!(" {} ", title)
+                };
                 let prefix_w = str_width(&prefix);
                 let dashes = inner.width.saturating_sub(prefix_w as u16) as usize;
                 lines.push(Line::from(vec![
@@ -614,12 +755,13 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                     Style::default().fg(pal.dir_icon).bg(pal.sidebar_bg)
                 };
                 let room = inner.width.saturating_sub(4) as usize;
-                lines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(*icon, icon_style),
-                    Span::raw(" "),
-                    Span::styled(truncate_end(label, room), label_style),
-                ]));
+                let mut spans = vec![Span::raw(" ")];
+                if app.cfg.nerdfont {
+                    spans.push(Span::styled(*icon, icon_style));
+                    spans.push(Span::raw(" "));
+                }
+                spans.push(Span::styled(truncate_end(label, room), label_style));
+                lines.push(Line::from(spans));
             }
         }
     }
@@ -759,20 +901,102 @@ fn meta_lines(app: &App) -> Vec<(String, String)> {
             .unwrap_or_else(|| "file".to_string())
     };
     out.push(("Type".to_string(), kind));
-    out.push(("Size".to_string(), format!("{} ({} bytes)", fs::human_size(entry.size), entry.size)));
+    let size = if entry.is_dir {
+        let count = std::fs::read_dir(path).map(|it| it.count()).unwrap_or(0);
+        format!("{count} entries")
+    } else {
+        format!(
+            "{} ({} bytes)",
+            fs::human_size_with(entry.size, app.cfg.file_size_use_si),
+            entry.size
+        )
+    };
+    out.push(("Size".to_string(), size));
     if let Some(modified) = entry.modified {
         out.push(("Modified".to_string(), fs::format_system_time(modified)));
     }
     out.push(("Permissions".to_string(), fs::mode_string(entry.mode)));
     if let Ok(meta) = std::fs::symlink_metadata(path) {
-        out.push(("Owner".to_string(), format!("uid {} gid {}", meta.uid(), meta.gid())));
+        out.push((
+            "Owner".to_string(),
+            format!("{} ({})", user_name(meta.uid()), meta.uid()),
+        ));
+        out.push((
+            "Group".to_string(),
+            format!("{} ({})", group_name(meta.gid()), meta.gid()),
+        ));
         out.push(("Inode".to_string(), meta.ino().to_string()));
         out.push(("Links".to_string(), meta.nlink().to_string()));
+    }
+    if app.cfg.enable_md5_checksum && path.is_file() {
+        if let Some(sum) = md5_checksum(path) {
+            out.push(("MD5".to_string(), sum));
+        }
+    }
+    if app.cfg.metadata && path.is_file() {
+        out.extend(exiftool_fields(path));
     }
     if panel.selected.contains(&entry.path) {
         out.push(("Selected".to_string(), "yes".to_string()));
     }
     out
+}
+
+fn user_name(uid: u32) -> String {
+    name_from_id("/etc/passwd", uid).unwrap_or_else(|| "?".to_string())
+}
+
+fn group_name(gid: u32) -> String {
+    name_from_id("/etc/group", gid).unwrap_or_else(|| "?".to_string())
+}
+
+fn name_from_id(path: &str, id: u32) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() > 2 && fields[2].parse::<u32>().ok() == Some(id) {
+            return Some(fields[0].to_string());
+        }
+    }
+    None
+}
+
+fn md5_checksum(path: &std::path::Path) -> Option<String> {
+    let out = std::process::Command::new("md5sum")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split_whitespace().next().map(str::to_string)
+}
+
+fn exiftool_fields(path: &std::path::Path) -> Vec<(String, String)> {
+    let out = std::process::Command::new("exiftool")
+        .args(["-s", "-s", "-s"])
+        .arg(path)
+        .output();
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            let key = key.trim();
+            let value = value.trim();
+            if key.is_empty() || value.is_empty() {
+                None
+            } else {
+                Some((key.to_string(), value.to_string()))
+            }
+        })
+        .collect()
 }
 
 fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
