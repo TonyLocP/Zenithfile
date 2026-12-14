@@ -86,10 +86,10 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `s`, `z` | fd finder, zoxide |
 | `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
-| `?` | help overlay |
+| `?` | help overlay (`/` fuzzy-search the entries, `q`/`Esc` close) |
 | `ctrl+n`, `ctrl+w` | split a new panel in the current directory, close panel |
 | `Tab`, `shift+Tab` | next / previous panel |
-| `S` | focus the sidebar (`Esc` returns) |
+| `S` | focus the sidebar (`/` filters directories, `Enter` visits, `Esc` returns) |
 | `>` | SPF prompt: `open`/`split`/`cd`, or any other shell command |
 | `ctrl+p` | focus the process bar (`j`/`k` browse, `Esc` back) |
 | `ctrl+l`, `q` | refresh, quit |
@@ -102,7 +102,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gt` `/tmp`, `gT` trash, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g.` hidden files |
 | `c` | `cc` path, `cd` directory, `cf` filename, `cn` name without extension, `cw` cwd, `cC` file URL, `cD` directory URL |
 | `t` | `tt`/`tn` new panel, `tw`/`tc` close, `t]`/`tl` next, `t[`/`th` previous |
-| `,` | `,a` name, `,s` size, `,m` time, `,e` extension, uppercase for reverse, `,r` reverse |
+| `,` | `,a` name, `,s` size, `,m` time, `,e` extension, `,n` natural, uppercase for reverse, `,r` reverse |
 
 Copied text goes to `wl-copy`, `xclip` or `xsel` when available, and falls back
 to OSC 52. The hidden-file and footer toggles persist in Superfile's own
@@ -119,6 +119,8 @@ spf-rs path-list --lastdir-file  # the lastdir file used by cd-on-quit
 spf-rs --config-file FILE        # use another config.toml
 spf-rs --hotkey-file FILE        # use another hotkeys.toml
 spf-rs --with-config-override debug=true   # repeatable KEY=VALUE overrides
+spf-rs --fix-hotkeys             # accepted for parity (shared config files)
+spf-rs --fix-config-file         # accepted for parity (shared config files)
 ```
 
 `Q` writes `cd '<directory>'` to the state file, matching Superfile's

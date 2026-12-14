@@ -3,7 +3,7 @@ use crate::config::{self, Config, Palette};
 use crate::fs::{self, Entry, TrashItem};
 use crate::modal::Modal;
 use crate::vim::{self, Action, Mode, Motion, Vim};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::symbols::border::Set as BorderSet;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -83,6 +83,8 @@ pub enum SidebarRow {
 pub struct Sidebar {
     pub rows: Vec<SidebarRow>,
     pub cursor: usize,
+    pub filter: String,
+    pub filter_input: bool,
 }
 
 impl Sidebar {
@@ -163,38 +165,72 @@ impl Sidebar {
             .iter()
             .position(|r| matches!(r, SidebarRow::Item { .. }))
             .unwrap_or(0);
-        Self { rows, cursor }
+        Self {
+            rows,
+            cursor,
+            filter: String::new(),
+            filter_input: false,
+        }
+    }
+
+    /// Indices of the rows that should currently be drawn. A non-empty filter
+    /// hides headers and keeps only matching directory items.
+    pub fn visible_indices(&self) -> Vec<usize> {
+        if self.filter.is_empty() {
+            return (0..self.rows.len()).collect();
+        }
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| match row {
+                SidebarRow::Item { label, path, .. } => {
+                    fuzzy_match(label, &self.filter)
+                        || fuzzy_match(&path.to_string_lossy(), &self.filter)
+                }
+                SidebarRow::Header { .. } => false,
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn reset_cursor(&mut self) {
+        if let Some(&i) = self.visible_indices().first() {
+            self.cursor = i;
+        }
     }
 
     fn select_next(&mut self, forward: bool) {
-        if self.rows.is_empty() {
+        let visible = self.visible_indices();
+        if visible.is_empty() {
             return;
         }
-        let mut i = self.cursor;
-        loop {
-            i = if forward {
-                (i + 1) % self.rows.len()
-            } else if i == 0 {
-                self.rows.len() - 1
-            } else {
-                i - 1
-            };
-            if matches!(self.rows[i], SidebarRow::Item { .. }) {
-                self.cursor = i;
-                return;
-            }
-            if i == self.cursor {
-                return;
-            }
-        }
+        let pos = visible.iter().position(|&i| i == self.cursor);
+        let next = match (pos, forward) {
+            (Some(p), true) => (p + 1) % visible.len(),
+            (Some(p), false) => (p + visible.len() - 1) % visible.len(),
+            (None, true) => 0,
+            (None, false) => visible.len() - 1,
+        };
+        self.cursor = visible[next];
     }
 
     pub fn selected_path(&self) -> Option<&PathBuf> {
+        if !self.filter.is_empty() && !self.visible_indices().contains(&self.cursor) {
+            return None;
+        }
         match self.rows.get(self.cursor) {
             Some(SidebarRow::Item { path, .. }) => Some(path),
             _ => None,
         }
     }
+}
+
+fn fuzzy_match(haystack: &str, needle: &str) -> bool {
+    let mut chars = haystack.chars().flat_map(char::to_lowercase);
+    needle
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|want| chars.any(|c| c == want))
 }
 
 fn disk_rows() -> Vec<(String, PathBuf)> {
@@ -910,10 +946,38 @@ impl App {
     }
 
     fn handle_sidebar_key(&mut self, key: KeyEvent) {
+        if self.sidebar.filter_input {
+            match key.code {
+                KeyCode::Esc => {
+                    self.sidebar.filter_input = false;
+                    self.sidebar.filter.clear();
+                    self.sidebar.reset_cursor();
+                }
+                KeyCode::Enter => {
+                    self.sidebar.filter_input = false;
+                    self.sidebar.reset_cursor();
+                }
+                KeyCode::Backspace => {
+                    self.sidebar.filter.pop();
+                    self.sidebar.reset_cursor();
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.sidebar.filter.push(c);
+                    self.sidebar.reset_cursor();
+                }
+                _ => {}
+            }
+            return;
+        }
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => self.sidebar.select_next(true),
             KeyCode::Char('k') | KeyCode::Up => self.sidebar.select_next(false),
+            KeyCode::Esc if !self.sidebar.filter.is_empty() => {
+                self.sidebar.filter.clear();
+                self.sidebar.reset_cursor();
+            }
             KeyCode::Tab | KeyCode::Esc | KeyCode::Char('h') => self.focus_sidebar = false,
+            KeyCode::Char('/') => self.sidebar.filter_input = true,
             KeyCode::Enter | KeyCode::Char('l') => {
                 if let Some(path) = self.sidebar.selected_path().cloned() {
                     if path.exists() {
@@ -981,6 +1045,7 @@ impl App {
                     1 => self.set_sort(fs::SortKey::Size, false),
                     2 => self.set_sort(fs::SortKey::Time, false),
                     3 => self.set_sort(fs::SortKey::Ext, false),
+                    4 => self.set_sort(fs::SortKey::Natural, false),
                     _ => {
                         let key = self.panel().sort;
                         let rev = !self.panel().reverse;
@@ -1214,6 +1279,7 @@ impl App {
             Action::SortSize(rev) => self.set_sort(fs::SortKey::Size, rev),
             Action::SortTime(rev) => self.set_sort(fs::SortKey::Time, rev),
             Action::SortExt(rev) => self.set_sort(fs::SortKey::Ext, rev),
+            Action::SortNatural(rev) => self.set_sort(fs::SortKey::Natural, rev),
             Action::FocusSidebar => self.focus_sidebar = true,
             Action::FocusJobs => {
                 if self.jobs.is_empty() {

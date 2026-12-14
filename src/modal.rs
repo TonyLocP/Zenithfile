@@ -12,6 +12,8 @@ pub enum Modal {
 
 pub struct HelpModal {
     pub offset: usize,
+    pub filter: String,
+    pub filtering: bool,
 }
 
 pub struct MetaModal {
@@ -22,7 +24,7 @@ pub struct SortModal {
     pub cursor: usize,
 }
 
-pub const SORT_OPTIONS: &[&str] = &["name", "size", "time", "extension", "reverse"];
+pub const SORT_OPTIONS: &[&str] = &["name", "size", "time", "extension", "natural", "reverse"];
 
 pub const HELP: &[(&str, &str)] = &[
     ("h j k l", "parent, down, up, enter"),
@@ -63,7 +65,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("> / ctrl+p", "SPF prompt (open/split/cd) / focus the process bar"),
     ("ctrl+n / ctrl+w", "new panel (split) / close panel"),
     ("Tab / shift+Tab", "next / previous panel"),
-    ("?", "close help"),
+    ("S", "focus the sidebar (/ filters, Enter visits)"),
+    ("?", "help; / fuzzy-searches the entries, q closes"),
 ];
 
 impl MetaModal {
@@ -128,13 +131,54 @@ impl SortModal {
 
 impl HelpModal {
     fn new() -> Self {
-        Self { offset: 0 }
+        Self {
+            offset: 0,
+            filter: String::new(),
+            filtering: false,
+        }
+    }
+
+    /// The help entries that match the current fuzzy filter.
+    pub fn visible(&self) -> Vec<(&'static str, &'static str)> {
+        if self.filter.is_empty() {
+            return HELP.to_vec();
+        }
+        HELP.iter()
+            .copied()
+            .filter(|(key, desc)| {
+                fuzzy_matches(key, &self.filter) || fuzzy_matches(desc, &self.filter)
+            })
+            .collect()
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ModalOutcome {
-        let max = HELP.len().saturating_sub(1);
+        if self.filtering {
+            match key.code {
+                KeyCode::Esc => {
+                    self.filtering = false;
+                    self.filter.clear();
+                    self.offset = 0;
+                }
+                KeyCode::Enter => self.filtering = false,
+                KeyCode::Backspace => {
+                    self.filter.pop();
+                    self.offset = 0;
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.filter.push(c);
+                    self.offset = 0;
+                }
+                _ => {}
+            }
+            return ModalOutcome::None;
+        }
+        let max = self.visible().len().saturating_sub(1);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => ModalOutcome::Close,
+            KeyCode::Char('/') => {
+                self.filtering = true;
+                ModalOutcome::None
+            }
             KeyCode::Char('j') | KeyCode::Down => {
                 self.offset = (self.offset + 1).min(max);
                 ModalOutcome::None
@@ -162,6 +206,14 @@ impl HelpModal {
             _ => ModalOutcome::None,
         }
     }
+}
+
+fn fuzzy_matches(haystack: &str, needle: &str) -> bool {
+    let mut chars = haystack.chars().flat_map(char::to_lowercase);
+    needle
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|want| chars.any(|c| c == want))
 }
 
 pub enum ModalOutcome {

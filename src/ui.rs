@@ -731,7 +731,27 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let mut lines: Vec<Line> = Vec::new();
-    for (i, row) in app.sidebar.rows.iter().enumerate().take(inner.height as usize) {
+    if app.sidebar.filter_input || !app.sidebar.filter.is_empty() {
+        let active = app.sidebar.filter_input;
+        lines.push(Line::from(vec![
+            Span::styled(
+                " /",
+                Style::default().fg(if active { pal.cursor } else { pal.sidebar_title }),
+            ),
+            Span::styled(
+                app.sidebar.filter.clone(),
+                Style::default().fg(pal.sidebar_fg),
+            ),
+        ]));
+    }
+    let indices = app.sidebar.visible_indices();
+    for i in indices {
+        if lines.len() >= inner.height as usize {
+            break;
+        }
+        let Some(row) = app.sidebar.rows.get(i) else {
+            continue;
+        };
         match row {
             SidebarRow::Header { icon, title } => {
                 let prefix = if app.cfg.nerdfont {
@@ -1124,15 +1144,44 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
 
     if let Some(Modal::Help(h)) = app.modal.as_ref() {
         let start_y = sep_y + 1;
-        let rows = popup.bottom().saturating_sub(1).saturating_sub(start_y) as usize;
+        let bar = Line::from(vec![
+            Span::styled(
+                " /",
+                Style::default().fg(if h.filtering { pal.cursor } else { pal.hint }),
+            ),
+            Span::styled(
+                if h.filter.is_empty() {
+                    "search".to_string()
+                } else {
+                    h.filter.clone()
+                },
+                Style::default().fg(if h.filter.is_empty() {
+                    pal.hint
+                } else {
+                    pal.modal_fg
+                }),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(bar).style(Style::default().bg(pal.modal_bg)),
+            Rect {
+                x: inner.x,
+                y: start_y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+        let list_y = start_y + 1;
+        let rows = popup.bottom().saturating_sub(1).saturating_sub(list_y) as usize;
         if rows == 0 {
             return;
         }
-        let max = crate::modal::HELP.len().saturating_sub(rows);
+        let entries = h.visible();
+        let max = entries.len().saturating_sub(rows);
         let offset = h.offset.min(max);
         let key_w = 24usize.min(inner.width.saturating_sub(2) as usize);
         let desc_w = (inner.width as usize).saturating_sub(key_w + 2);
-        let lines: Vec<Line> = crate::modal::HELP
+        let lines: Vec<Line> = entries
             .iter()
             .skip(offset)
             .take(rows)
@@ -1153,7 +1202,7 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
             Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),
             Rect {
                 x: inner.x,
-                y: start_y,
+                y: list_y,
                 width: inner.width,
                 height: rows as u16,
             },
