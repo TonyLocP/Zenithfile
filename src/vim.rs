@@ -9,6 +9,7 @@ pub enum Mode {
     Rename,
     Create,
     Shell,
+    Filter,
 }
 
 impl Mode {
@@ -21,6 +22,7 @@ impl Mode {
             Mode::Rename => "RENAME",
             Mode::Create => "NEW",
             Mode::Shell => "SHELL",
+            Mode::Filter => "FILTER",
         }
     }
 }
@@ -82,6 +84,9 @@ pub enum Action {
     SearchStart,
     SearchCommit(String),
     SearchCancel,
+    FilterStart,
+    FilterCommit(String),
+    FilterCancel,
     SearchNext,
     SearchPrev,
     CommandStart,
@@ -407,7 +412,7 @@ impl Vim {
     pub fn handle(&mut self, key: KeyEvent) -> Action {
         if matches!(
             self.mode,
-            Mode::Command | Mode::Search | Mode::Rename | Mode::Create | Mode::Shell
+            Mode::Command | Mode::Search | Mode::Rename | Mode::Create | Mode::Shell | Mode::Filter
         ) {
             return self.handle_input(key);
         }
@@ -701,6 +706,7 @@ impl Vim {
                 'r' => Action::GotoRoot,
                 'f' => Action::FollowLink,
                 'o' | ' ' => self.start_command_prefill("cd "),
+                '/' => Action::FilterStart,
                 '.' => Action::ToggleHidden,
                 _ => Action::Nop,
             },
@@ -753,6 +759,7 @@ impl Vim {
                 Mode::Rename => Action::RenameCancel,
                 Mode::Create => Action::CreateCancel,
                 Mode::Shell => Action::ShellCancel,
+                Mode::Filter => Action::FilterCancel,
                 _ => Action::Nop,
             };
         }
@@ -780,6 +787,7 @@ impl Vim {
                 Mode::Rename => Action::RenameCommit(text),
                 Mode::Create => Action::CreateCommit(text),
                 Mode::Shell => Action::ShellCommit(text),
+                Mode::Filter => Action::FilterCommit(text),
                 _ => Action::Nop,
             }
         } else if matches!(key.code, KeyCode::Up | KeyCode::Down)
@@ -994,6 +1002,9 @@ mod tests {
 
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('.')), Action::ToggleHidden);
+
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('/')), Action::FilterStart);
     }
 
     #[test]

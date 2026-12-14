@@ -53,60 +53,57 @@ pub fn pinned_file() -> PathBuf {
     data_dir().join("pinned.json")
 }
 
-/// Superfile stores pinned directories as
-/// `[{"Location":"/path","Name":"path"}]`. We only need the locations.
-pub fn load_pinned() -> Vec<PathBuf> {
+/// One entry of Superfile's `pinned.json`. The name can be customised from
+/// the sidebar, so it is kept separately from the path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedDir {
+    pub path: PathBuf,
+    pub name: Option<String>,
+}
+
+impl PinnedDir {
+    pub fn display_name(&self) -> String {
+        self.name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| {
+                self.path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| self.path.display().to_string())
+            })
+    }
+}
+
+pub fn load_pinned_dirs() -> Vec<PinnedDir> {
     let Ok(text) = std::fs::read_to_string(pinned_file()) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     let mut rest = text.as_str();
-    while let Some(start) = rest.find("\"Location\"") {
-        rest = &rest[start + 10..];
-        let Some(colon) = rest.find(':') else { break };
-        rest = &rest[colon + 1..];
-        let Some(quote) = rest.find('"') else { break };
-        rest = &rest[quote + 1..];
-        let mut value = String::new();
-        let mut chars = rest.char_indices();
-        let mut end = rest.len();
-        while let Some((i, c)) = chars.next() {
-            match c {
-                '"' => {
-                    end = i;
-                    break;
-                }
-                '\\' => {
-                    if let Some((_, next)) = chars.next() {
-                        value.push(next);
-                    }
-                }
-                _ => value.push(c),
-            }
-        }
-        rest = rest.get(end..).unwrap_or("");
+    while let Some((value, consumed)) = json_field(rest, "Location") {
+        rest = &rest[consumed..];
+        let boundary = rest.find("\"Location\"").unwrap_or(rest.len());
+        let name = json_field(&rest[..boundary], "Name").map(|(value, _)| value);
+        rest = &rest[boundary..];
         let path = PathBuf::from(value);
         if path.is_dir() {
-            out.push(path);
+            out.push(PinnedDir { path, name });
         }
     }
     out
 }
 
-pub fn save_pinned(paths: &[PathBuf]) {
+pub fn save_pinned_dirs(dirs: &[PinnedDir]) {
     let mut text = String::from("[");
-    for (i, path) in paths.iter().enumerate() {
+    for (i, dir) in dirs.iter().enumerate() {
         if i > 0 {
             text.push(',');
         }
-        let location = json_escape(&path.display().to_string());
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "/".to_string());
+        let location = json_escape(&dir.path.display().to_string());
+        let name = json_escape(&dir.display_name());
         text.push_str(&format!(
-            "{{\"Location\":\"{location}\",\"Name\":\"{}\"}}",
-            json_escape(&name)
+            "{{\"Location\":\"{location}\",\"Name\":\"{name}\"}}"
         ));
     }
     text.push(']');
@@ -115,6 +112,41 @@ pub fn save_pinned(paths: &[PathBuf]) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(file, text);
+}
+
+/// Read the next `"<key>" : "<value>"` pair. Returns the unescaped value and
+/// the byte offset just past the closing quote, so callers can keep scanning.
+fn json_field(text: &str, key: &str) -> Option<(String, usize)> {
+    let needle = format!("\"{key}\"");
+    let start = text.find(&needle)?;
+    let mut rest = &text[start + needle.len()..];
+    let colon = rest.find(':')?;
+    rest = &rest[colon + 1..];
+    let quote = rest.find('"')?;
+    rest = &rest[quote + 1..];
+    let offset = text.len() - rest.len();
+    let mut value = String::new();
+    let mut chars = rest.char_indices();
+    let mut end = rest.len();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => {
+                end = i + 1;
+                break;
+            }
+            '\\' => {
+                if let Some((_, next)) = chars.next() {
+                    value.push(match next {
+                        'n' => '\n',
+                        't' => '\t',
+                        other => other,
+                    });
+                }
+            }
+            _ => value.push(c),
+        }
+    }
+    Some((value, offset + end))
 }
 
 fn json_escape(s: &str) -> String {
@@ -786,6 +818,19 @@ quoted = "a # b"
         assert_eq!(m.get("border_top").unwrap(), "─");
         assert_eq!(m.get("hash").unwrap(), "#not-a-comment");
         assert_eq!(m.get("quoted").unwrap(), "a # b");
+    }
+
+    #[test]
+    fn parses_pinned_json_fields() {
+        let src = r#"[{"Location":"/a/b","Name":"Bee"},{"Location":"/c","Name":"C"}]"#;
+        let (location, used) = json_field(src, "Location").unwrap();
+        assert_eq!(location, "/a/b");
+        let rest = &src[used..];
+        let boundary = rest.find("\"Location\"").unwrap_or(rest.len());
+        let (name, _) = json_field(&rest[..boundary], "Name").unwrap();
+        assert_eq!(name, "Bee");
+        let (escaped, _) = json_field(r#"{"Name":"a\"b"}"#, "Name").unwrap();
+        assert_eq!(escaped, "a\"b");
     }
 
     #[test]

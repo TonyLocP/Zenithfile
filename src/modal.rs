@@ -36,6 +36,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("go, g<space>", "go to a directory (prompt)"),
     ("gf", "follow the hovered symlink"),
     ("g.", "toggle hidden files"),
+    ("g/", "fuzzy-filter the panel (Esc restores)"),
     ("v", "visual mode (y/d/x act on the range)"),
     ("dd yy xx", "trash, yank, cut (also d2j, dG, dgg)"),
     ("p", "paste the yank/cut register"),
@@ -60,12 +61,12 @@ pub const HELP: &[(&str, &str)] = &[
     ("m a / ' a", "set / jump to mark a"),
     ("s / z", "fd finder / zoxide"),
     ("ctrl+l / r", "refresh / rename"),
-    ("q / Q", "quit"),
-    (":", "command line (:cd :open :split :sort :e ... and :!cmd shell)"),
+    ("q / Q", "quit (asks first while jobs run)"),
+    (":", "command line (:cd :open :split :sort :filter :e ... and :!cmd shell)"),
     ("> / ctrl+p", "SPF prompt (open/split/cd) / focus the process bar"),
     ("ctrl+n / ctrl+w", "new panel (split) / close panel"),
     ("Tab / shift+Tab", "next / previous panel"),
-    ("S", "focus the sidebar (/ filters, Enter visits)"),
+    ("S", "focus the sidebar (/ filters, r renames a pin)"),
     ("?", "help; / fuzzy-searches the entries, q closes"),
 ];
 

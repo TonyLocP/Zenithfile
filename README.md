@@ -78,7 +78,8 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `D` | delete permanently (no undo) |
 | `P` | pin / unpin the current directory |
 | `/`, `n`, `N` | search |
-| `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`) |
+| `g/` | fuzzy-filter the panel; `Esc` restores the full listing |
+| `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`) |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
@@ -89,17 +90,17 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `?` | help overlay (`/` fuzzy-search the entries, `q`/`Esc` close) |
 | `ctrl+n`, `ctrl+w` | split a new panel in the current directory, close panel |
 | `Tab`, `shift+Tab` | next / previous panel |
-| `S` | focus the sidebar (`/` filters directories, `Enter` visits, `Esc` returns) |
+| `S` | focus the sidebar (`/` filters directories, `r` renames a pinned entry, `Enter` visits, `Esc` returns) |
 | `>` | SPF prompt: `open`/`split`/`cd`, or any other shell command |
 | `ctrl+p` | focus the process bar (`j`/`k` browse, `Esc` back) |
-| `ctrl+l`, `q` | refresh, quit |
+| `ctrl+l`, `q` | refresh, quit (background jobs ask for confirmation first) |
 | `Q` | quit and write `lastdir` for `cd`-on-quit shell integration |
 
 ### Yazi-style prefixes
 
 | Prefix | Keys |
 | --- | --- |
-| `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gt` `/tmp`, `gT` trash, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g.` hidden files |
+| `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gt` `/tmp`, `gT` trash, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g/` fuzzy-filter the panel, `g.` hidden files |
 | `c` | `cc` path, `cd` directory, `cf` filename, `cn` name without extension, `cw` cwd, `cC` file URL, `cD` directory URL |
 | `t` | `tt`/`tn` new panel, `tw`/`tc` close, `t]`/`tl` next, `t[`/`th` previous |
 | `,` | `,a` name, `,s` size, `,m` time, `,e` extension, `,n` natural, uppercase for reverse, `,r` reverse |

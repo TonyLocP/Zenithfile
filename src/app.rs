@@ -22,6 +22,7 @@ pub struct Panel {
     pub sort: fs::SortKey,
     pub reverse: bool,
     pub case_sensitive: bool,
+    pub filter: String,
 }
 
 impl Panel {
@@ -37,6 +38,7 @@ impl Panel {
             sort: fs::SortKey::Name,
             reverse: false,
             case_sensitive: false,
+            filter: String::new(),
         };
         p.reload(show_hidden, None);
         p
@@ -50,6 +52,9 @@ impl Panel {
         match fs::list_dir(&self.cwd, show_hidden) {
             Ok(mut entries) => {
                 fs::sort_entries(&mut entries, self.sort, self.reverse, self.case_sensitive);
+                if !self.filter.is_empty() {
+                    entries.retain(|entry| fuzzy_match(&entry.name, &self.filter));
+                }
                 self.entries = entries;
                 self.error = None;
                 if let Some(name) = select {
@@ -126,21 +131,17 @@ impl Sidebar {
             }
         }
         if section_on("pinned") {
-            let pins = config::load_pinned();
+            let pins = config::load_pinned_dirs();
             if !pins.is_empty() {
                 rows.push(SidebarRow::Header {
                     icon: "\u{f097}",
                     title: "Pinned".to_string(),
                 });
-                for path in pins {
-                    let label = path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| path.display().to_string());
+                for dir in pins {
                     rows.push(SidebarRow::Item {
                         icon: "\u{f08d}",
-                        label,
-                        path,
+                        label: dir.display_name(),
+                        path: dir.path,
                     });
                 }
             }
@@ -398,6 +399,7 @@ pub struct App {
     pub show_hidden: bool,
     pub sidebar: Sidebar,
     pub focus_sidebar: bool,
+    pub sidebar_rename: Option<(PathBuf, String)>,
     pub focus_jobs: bool,
     pub job_cursor: usize,
     pub modal: Option<Modal>,
@@ -415,10 +417,12 @@ pub struct App {
     next_job_id: u64,
     pub search_query: Option<String>,
     pub search_origin: Option<usize>,
+    filter_saved: String,
     pub visual_anchor: Option<usize>,
     pub history: Vec<PathBuf>,
     pub history_index: usize,
     suppress_history: bool,
+    quit_confirm: Option<bool>,
     pub should_quit: bool,
 }
 
@@ -534,6 +538,7 @@ impl App {
             show_hidden,
             sidebar,
             focus_sidebar: false,
+            sidebar_rename: None,
             focus_jobs: false,
             job_cursor: 0,
             modal: None,
@@ -551,10 +556,12 @@ impl App {
             next_job_id: 1,
             search_query: None,
             search_origin: None,
+            filter_saved: String::new(),
             visual_anchor: None,
             history: vec![panel_cwd.clone()],
             history_index: 0,
             suppress_history: false,
+            quit_confirm: None,
             should_quit: false,
         };
         for path in paths {
@@ -881,6 +888,14 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        if let Some(cd) = self.quit_confirm {
+            self.quit_confirm = None;
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => self.finish_quit(cd),
+                _ => self.info("quit cancelled"),
+            }
+            return;
+        }
         if self.modal.is_some() {
             self.handle_modal_key(key);
             return;
@@ -909,6 +924,7 @@ impl App {
         }
         let mut action = self.vim.handle(key);
         let in_search = self.vim.mode == Mode::Search;
+        let in_filter = self.vim.mode == Mode::Filter;
         if action == Action::Nop
             && matches!(self.vim.mode, Mode::Normal | Mode::Visual)
             && !self.vim.pending()
@@ -943,9 +959,30 @@ impl App {
         if in_search && self.vim.mode == Mode::Search {
             self.apply_live_search();
         }
+        if in_filter && self.vim.mode == Mode::Filter {
+            self.apply_live_filter();
+        }
     }
 
     fn handle_sidebar_key(&mut self, key: KeyEvent) {
+        if self.sidebar_rename.is_some() {
+            match key.code {
+                KeyCode::Esc => self.sidebar_rename = None,
+                KeyCode::Enter => self.commit_sidebar_rename(),
+                KeyCode::Backspace => {
+                    if let Some((_, name)) = &mut self.sidebar_rename {
+                        name.pop();
+                    }
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some((_, name)) = &mut self.sidebar_rename {
+                        name.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.sidebar.filter_input {
             match key.code {
                 KeyCode::Esc => {
@@ -978,6 +1015,7 @@ impl App {
             }
             KeyCode::Tab | KeyCode::Esc | KeyCode::Char('h') => self.focus_sidebar = false,
             KeyCode::Char('/') => self.sidebar.filter_input = true,
+            KeyCode::Char('r') => self.start_sidebar_rename(),
             KeyCode::Enter | KeyCode::Char('l') => {
                 if let Some(path) = self.sidebar.selected_path().cloned() {
                     if path.exists() {
@@ -988,7 +1026,7 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('q') => self.request_quit(false),
             _ => {}
         }
     }
@@ -1071,6 +1109,11 @@ impl App {
                 if let Some(entry) = self.panel().current().cloned() {
                     if entry.is_dir {
                         self.goto_path(entry.path, None);
+                    } else if self.chooser_file.is_some() {
+                        let paths = self.copy_targets();
+                        if !self.choose_paths(&paths) {
+                            self.open_external(&entry.path);
+                        }
                     } else {
                         self.open_external(&entry.path);
                     }
@@ -1115,6 +1158,28 @@ impl App {
                 self.search_origin = Some(self.panel().cursor);
                 self.search_query = None;
             }
+            Action::FilterStart => {
+                self.filter_saved = self.panel().filter.clone();
+                let prefill = self.panel().filter.clone();
+                self.vim.start_input(Mode::Filter, prefill);
+            }
+            Action::FilterCommit(text) => {
+                let text = text.trim().to_string();
+                self.panel_mut().filter = text.clone();
+                self.reload_panel(None);
+                if text.is_empty() {
+                    self.info("filter cleared");
+                } else {
+                    self.info(format!("filter: {text}"));
+                }
+            }
+            Action::FilterCancel => {
+                let saved = std::mem::take(&mut self.filter_saved);
+                if self.panel().filter != saved {
+                    self.panel_mut().filter = saved;
+                    self.reload_panel(None);
+                }
+            }
             Action::SearchCommit(text) => {
                 if text.trim().is_empty() {
                     self.cancel_search();
@@ -1147,19 +1212,19 @@ impl App {
                 if let Some(entry) = self.panel().current().cloned() {
                     if entry.is_dir {
                         self.goto_path(entry.path, None);
-                    } else if self.chooser_file.is_some() {
-                        let paths = self.copy_targets();
-                        self.choose_paths(&paths);
                     } else {
-                        self.edit_path(&entry.path);
+                        let chosen = self.chooser_file.is_some()
+                            && self.choose_paths(&self.copy_targets());
+                        if !chosen {
+                            self.edit_path(&entry.path);
+                        }
                     }
                 }
             }
             Action::EditDir => {
                 let cwd = self.panel().cwd.clone();
-                if self.chooser_file.is_some() {
-                    self.choose_paths(&[cwd]);
-                } else {
+                let chosen = self.chooser_file.is_some() && self.choose_paths(std::slice::from_ref(&cwd));
+                if !chosen {
                     self.edit_path_mode(&cwd, true);
                 }
             }
@@ -1299,21 +1364,13 @@ impl App {
                     self.modal = Some(Modal::meta());
                 }
             }
-            Action::QuitCd => {
-                self.write_last_dir();
-                self.should_quit = true;
-            }
+            Action::QuitCd => self.request_quit(true),
             Action::Help => {
                 if self.modal.is_none() {
                     self.modal = Some(Modal::help());
                 }
             }
-            Action::Quit => {
-                if self.cfg.cd_on_quit {
-                    self.write_last_dir();
-                }
-                self.should_quit = true;
-            }
+            Action::Quit => self.request_quit(false),
             Action::Nop => {}
         }
     }
@@ -1434,6 +1491,7 @@ impl App {
         panel.cursor = 0;
         panel.offset = 0;
         panel.selected.clear();
+        panel.filter.clear();
         self.visual_anchor = None;
         self.search_query = None;
         self.search_origin = None;
@@ -1879,9 +1937,12 @@ impl App {
         }
     }
 
-    fn choose_paths(&mut self, paths: &[PathBuf]) {
+    /// Write the selection to the chooser file. Returns true when the file was
+    /// written and the app is quitting; a failed write falls back to the
+    /// normal action, matching Superfile.
+    fn choose_paths(&mut self, paths: &[PathBuf]) -> bool {
         let Some(target) = self.chooser_file.clone() else {
-            return;
+            return false;
         };
         let text = paths
             .iter()
@@ -1889,8 +1950,14 @@ impl App {
             .collect::<Vec<_>>()
             .join("\n");
         match std::fs::write(&target, text) {
-            Ok(()) => self.should_quit = true,
-            Err(e) => self.error(format!("chooser file: {e}")),
+            Ok(()) => {
+                self.should_quit = true;
+                true
+            }
+            Err(e) => {
+                self.error(format!("chooser file: {e}"));
+                false
+            }
         }
     }
 
@@ -2013,17 +2080,71 @@ impl App {
 
     fn toggle_pin(&mut self) {
         let cwd = self.panel().cwd.clone();
-        let mut pins = config::load_pinned();
-        if let Some(pos) = pins.iter().position(|p| p == &cwd) {
+        let mut pins = config::load_pinned_dirs();
+        if let Some(pos) = pins.iter().position(|dir| dir.path == cwd) {
             pins.remove(pos);
             self.info(format!("unpinned {}", cwd.display()));
         } else {
-            pins.push(cwd.clone());
+            pins.push(config::PinnedDir {
+                path: cwd.clone(),
+                name: None,
+            });
             self.info(format!("pinned {}", cwd.display()));
         }
-        config::save_pinned(&pins);
+        config::save_pinned_dirs(&pins);
+        self.rebuild_sidebar();
+    }
+
+    fn rebuild_sidebar(&mut self) {
+        let filter = self.sidebar.filter.clone();
+        let filter_input = self.sidebar.filter_input;
+        let selected = self.sidebar.selected_path().cloned();
         let sections = self.cfg.sidebar_sections.clone();
-        self.sidebar = Sidebar::build(&sections);
+        let mut sidebar = Sidebar::build(&sections);
+        sidebar.filter = filter;
+        sidebar.filter_input = filter_input;
+        sidebar.reset_cursor();
+        if let Some(path) = selected {
+            if let Some(i) = sidebar.rows.iter().position(|row| {
+                matches!(row, SidebarRow::Item { path: row_path, .. } if row_path == &path)
+            }) {
+                sidebar.cursor = i;
+            }
+        }
+        self.sidebar = sidebar;
+    }
+
+    fn start_sidebar_rename(&mut self) {
+        let Some(path) = self.sidebar.selected_path().cloned() else {
+            return;
+        };
+        let Some(dir) = config::load_pinned_dirs()
+            .into_iter()
+            .find(|dir| dir.path == path)
+        else {
+            self.info("only pinned directories can be renamed");
+            return;
+        };
+        let name = dir.display_name();
+        self.sidebar_rename = Some((path, name));
+    }
+
+    fn commit_sidebar_rename(&mut self) {
+        let Some((path, name)) = self.sidebar_rename.take() else {
+            return;
+        };
+        if name.trim().is_empty() {
+            self.sidebar_rename = Some((path, name));
+            self.error("the name cannot be empty");
+            return;
+        }
+        let mut pins = config::load_pinned_dirs();
+        if let Some(dir) = pins.iter_mut().find(|dir| dir.path == path) {
+            dir.name = Some(name.trim().to_string());
+            config::save_pinned_dirs(&pins);
+            self.rebuild_sidebar();
+            self.info(format!("renamed pinned directory to {}", name.trim()));
+        }
     }
 
     fn compress(&mut self) {
@@ -2145,6 +2266,26 @@ impl App {
             Ok(_) => self.error("extract failed"),
             Err(e) => self.error(format!("extract failed: {e}")),
         }
+    }
+
+    /// Quit unless background jobs are still running; in that case ask first.
+    fn request_quit(&mut self, cd: bool) {
+        if self.jobs.is_empty() {
+            self.finish_quit(cd);
+        } else {
+            self.quit_confirm = Some(cd);
+        }
+    }
+
+    fn finish_quit(&mut self, cd: bool) {
+        if cd || self.cfg.cd_on_quit {
+            self.write_last_dir();
+        }
+        self.should_quit = true;
+    }
+
+    pub fn quit_prompt(&self) -> bool {
+        self.quit_confirm.is_some()
     }
 
     fn write_last_dir(&self) {
@@ -2306,7 +2447,8 @@ impl App {
         let name = parts.next().unwrap_or("");
         let rest = parts.collect::<Vec<_>>().join(" ");
         match name {
-            "q" | "q!" | "quit" | "wq" => self.should_quit = true,
+            "q" | "quit" | "wq" => self.request_quit(false),
+            "q!" => self.finish_quit(false),
             "!" | "sh" | "shell" => self.run_shell(&rest),
             "cd" => {
                 let target = self.resolve_arg(&rest);
@@ -2329,6 +2471,15 @@ impl App {
                 }
             }
             "split" => self.new_panel(),
+            "filter" => {
+                self.panel_mut().filter = rest.trim().to_string();
+                self.reload_panel(None);
+                if rest.trim().is_empty() {
+                    self.info("filter cleared");
+                } else {
+                    self.info(format!("filter: {}", rest.trim()));
+                }
+            }
             "mkdir" | "touch" => {
                 if rest.is_empty() {
                     self.error(format!("usage: :{} <name>", name));
@@ -2437,6 +2588,18 @@ impl App {
         self.search_query = Some(query);
         let origin = self.search_origin.unwrap_or(self.panel().cursor);
         self.jump_to_match_from(origin);
+    }
+
+    fn apply_live_filter(&mut self) {
+        let text = self.vim.input.clone();
+        if self.panel().filter == text {
+            return;
+        }
+        self.panel_mut().filter = text;
+        let show_hidden = self.show_hidden;
+        self.panel_mut().reload(show_hidden, None);
+        self.preview_path = None;
+        self.refresh_preview();
     }
 
     fn cancel_search(&mut self) {

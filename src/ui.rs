@@ -266,6 +266,58 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.modal.is_some() {
         draw_modal(frame, app, area);
     }
+    if app.quit_prompt() {
+        draw_quit_confirm(frame, app, area);
+    }
+}
+
+fn draw_quit_confirm(frame: &mut Frame, app: &App, area: Rect) {
+    if area.width < 30 || area.height < 8 {
+        return;
+    }
+    let pal = app.palette;
+    let width = 58u16.min(area.width.saturating_sub(4));
+    let height = 7u16.min(area.height.saturating_sub(2));
+    let popup = Rect::new(
+        (area.width.saturating_sub(width)) / 2,
+        (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(app.border)
+        .border_style(Style::default().fg(pal.error))
+        .style(Style::default().bg(pal.modal_bg).fg(pal.modal_fg))
+        .title(Line::from(Span::styled(
+            " Quit? ",
+            Style::default().fg(pal.error).add_modifier(Modifier::BOLD),
+        )));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height < 2 {
+        return;
+    }
+    let lines = vec![
+        Line::from(Span::styled(
+            format!(" {} background process(es) still running.", app.jobs.len()),
+            Style::default().fg(pal.modal_fg),
+        )),
+        Line::from(vec![
+            Span::styled(" Quit anyway? ", Style::default().fg(pal.modal_fg)),
+            Span::styled(
+                "[y/N]",
+                Style::default()
+                    .fg(pal.error)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),
+        inner,
+    );
 }
 
 fn panel_title(app: &App, width: u16, idx: usize) -> Line<'static> {
@@ -731,6 +783,12 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let mut lines: Vec<Line> = Vec::new();
+    if let Some((_, name)) = &app.sidebar_rename {
+        lines.push(Line::from(vec![
+            Span::styled(" rename ", Style::default().fg(pal.error)),
+            Span::styled(name.clone(), Style::default().fg(pal.sidebar_fg)),
+        ]));
+    }
     if app.sidebar.filter_input || !app.sidebar.filter.is_empty() {
         let active = app.sidebar.filter_input;
         lines.push(Line::from(vec![
@@ -861,6 +919,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         crate::vim::Mode::Rename => pal.error,
         crate::vim::Mode::Create => pal.correct,
         crate::vim::Mode::Shell => pal.top_path,
+        crate::vim::Mode::Filter => pal.hint,
     };
     let mut right = String::new();
     let pending = app.vim.pending_display();
@@ -871,6 +930,12 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     if let Some(q) = &app.search_query {
         right.push('/');
         right.push_str(q);
+        right.push(' ');
+    }
+    let panel_filter = &app.panels[app.active].filter;
+    if !panel_filter.is_empty() {
+        right.push_str("filter:");
+        right.push_str(panel_filter);
         right.push(' ');
     }
     if app.focus_sidebar {
@@ -902,6 +967,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             | crate::vim::Mode::Rename
             | crate::vim::Mode::Create
             | crate::vim::Mode::Shell
+            | crate::vim::Mode::Filter
     );
     if input_mode {
         let prompt = match app.vim.mode {
@@ -910,6 +976,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             crate::vim::Mode::Rename => "rename: ",
             crate::vim::Mode::Create => "new: ",
             crate::vim::Mode::Shell => "$ ",
+            crate::vim::Mode::Filter => "filter: ",
             _ => "",
         };
         let budget = (area.width as usize).saturating_sub(str_width(mode) + 2 + str_width(prompt));
