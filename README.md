@@ -78,7 +78,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `D` | delete permanently (no undo) |
 | `P` | pin / unpin the current directory |
 | `/`, `n`, `N` | search |
-| `g/` | fuzzy-filter the panel; `Esc` restores the full listing |
+| `g/` | fuzzy-filter the panel (also `:filter <text>`); `Esc` clears it |
 | `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`) |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |

@@ -450,8 +450,22 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
     } else {
         0
     };
+    let filter_bar = {
+        let text = if active && app.vim.mode == crate::vim::Mode::Filter {
+            app.vim.input.as_str()
+        } else {
+            app.panels[idx].filter.as_str()
+        };
+        let show = !text.is_empty() || (active && app.vim.mode == crate::vim::Mode::Filter);
+        if show && inner.height > 2 {
+            Some((text.to_string(), active && app.vim.mode == crate::vim::Mode::Filter))
+        } else {
+            None
+        }
+    };
+    let bar_h = usize::from(filter_bar.is_some());
     let columns = panel_columns(app, inner.width);
-    let list_h = inner.height.saturating_sub(footer_h) as usize;
+    let list_h = (inner.height as usize).saturating_sub(footer_h + bar_h);
     let header_h = if columns.is_empty() || list_h == 0 { 0 } else { 1 };
     let entries_h = list_h.saturating_sub(header_h);
 
@@ -483,6 +497,26 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
     let name_width = (inner.width as usize).saturating_sub(prefix_w + extra_total);
     let panel = &app.panels[idx];
 
+    if let Some((text, typing)) = &filter_bar {
+        let mut spans = vec![
+            Span::styled(" /", Style::default().fg(pal.hint)),
+            Span::styled(text.clone(), Style::default().fg(pal.correct)),
+        ];
+        if *typing {
+            spans.push(Span::styled("\u{2588}", Style::default().fg(pal.cursor)));
+        }
+        let line = Line::from(spans);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(pal.panel_bg)),
+            Rect {
+                x: inner.x,
+                y: inner.y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+    }
+
     if header_h == 1 {
         let mut head = String::new();
         head.push_str(&" ".repeat(prefix_w));
@@ -503,7 +537,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
             Paragraph::new(line).style(Style::default().bg(pal.panel_bg)),
             Rect {
                 x: inner.x,
-                y: inner.y,
+                y: inner.y + bar_h as u16,
                 width: inner.width,
                 height: 1,
             },
@@ -512,7 +546,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
 
     let list_area = Rect {
         x: inner.x,
-        y: inner.y + header_h as u16,
+        y: inner.y + (bar_h + header_h) as u16,
         width: inner.width,
         height: entries_h as u16,
     };

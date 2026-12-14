@@ -71,6 +71,7 @@ pub enum Action {
     Parent,
     VisualStart,
     VisualExit,
+    SelectExtend(bool),
     Trash(u32, bool),
     Yank(u32, bool),
     Cut(u32, bool),
@@ -556,6 +557,13 @@ impl Vim {
             return Action::GotoLine(n);
         }
 
+        if matches!(key.code, KeyCode::Down | KeyCode::Up)
+            && key.modifiers.contains(KeyModifiers::SHIFT)
+        {
+            self.count = None;
+            return Action::SelectExtend(key.code == KeyCode::Down);
+        }
+
         let n = self.take_count(1);
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => Action::Move(Motion::Down, n),
@@ -976,6 +984,15 @@ mod tests {
 
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn shift_arrows_extend_selection() {
+        let mut vim = Vim::new();
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT);
+        let up = KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT);
+        assert_eq!(vim.handle(down), Action::SelectExtend(true));
+        assert_eq!(vim.handle(up), Action::SelectExtend(false));
     }
 
     #[test]

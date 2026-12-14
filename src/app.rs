@@ -417,7 +417,6 @@ pub struct App {
     next_job_id: u64,
     pub search_query: Option<String>,
     pub search_origin: Option<usize>,
-    filter_saved: String,
     pub visual_anchor: Option<usize>,
     pub history: Vec<PathBuf>,
     pub history_index: usize,
@@ -556,7 +555,6 @@ impl App {
             next_job_id: 1,
             search_query: None,
             search_origin: None,
-            filter_saved: String::new(),
             visual_anchor: None,
             history: vec![panel_cwd.clone()],
             history_index: 0,
@@ -1161,6 +1159,17 @@ impl App {
                     self.goto_path(parent, old.as_deref());
                 }
             }
+            Action::SelectExtend(down) => {
+                if self.panel().entries.is_empty() {
+                    return;
+                }
+                let path = self.panel().entries[self.panel().cursor].path.clone();
+                let panel = self.panel_mut();
+                if !panel.selected.remove(&path) {
+                    panel.selected.insert(path);
+                }
+                self.motion(if down { Motion::Down } else { Motion::Up }, 1);
+            }
             Action::VisualStart => {
                 self.visual_anchor = Some(self.panel().cursor);
             }
@@ -1191,7 +1200,6 @@ impl App {
                 self.search_query = None;
             }
             Action::FilterStart => {
-                self.filter_saved = self.panel().filter.clone();
                 let prefill = self.panel().filter.clone();
                 self.vim.start_input(Mode::Filter, prefill);
             }
@@ -1206,10 +1214,10 @@ impl App {
                 }
             }
             Action::FilterCancel => {
-                let saved = std::mem::take(&mut self.filter_saved);
-                if self.panel().filter != saved {
-                    self.panel_mut().filter = saved;
+                if !self.panel().filter.is_empty() {
+                    self.panel_mut().filter.clear();
                     self.reload_panel(None);
+                    self.info("filter cleared");
                 }
             }
             Action::SearchCommit(text) => {
