@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const DIR_ICON: &str = "\u{f07b}";
 const LINK_DIR_ICON: &str = "\u{f482}";
@@ -162,7 +162,32 @@ fn visible_input(input: &str, cursor: usize, budget: usize) -> (String, usize) {
     (out, cursor_col)
 }
 
-fn truncate_end(s: &str, width: usize) -> String {    if width == 0 {
+/// Keep the first `width` display columns of a styled line.
+fn styled_prefix(line: &Line<'static>, width: usize) -> Line<'static> {
+    let mut used = 0usize;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for span in &line.spans {
+        if used >= width {
+            break;
+        }
+        let mut text = String::new();
+        for ch in span.content.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if used + w > width {
+                break;
+            }
+            used += w;
+            text.push(ch);
+        }
+        if !text.is_empty() {
+            spans.push(Span::styled(text, span.style));
+        }
+    }
+    Line::from(spans)
+}
+
+fn truncate_end(s: &str, width: usize) -> String {
+    if width == 0 {
         return String::new();
     }
     if str_width(s) <= width {
@@ -743,10 +768,9 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         PreviewKind::Text(text) => {
             for line in text.iter().skip(offset).take(height) {
-                lines.push(Line::from(Span::styled(
-                    format!(" {}", truncate_end(line, width)),
-                    Style::default().fg(pal.panel_fg),
-                )));
+                let mut spans = vec![Span::raw(" ")];
+                spans.extend(styled_prefix(line, width).spans);
+                lines.push(Line::from(spans));
             }
         }
         PreviewKind::Info(info) => {

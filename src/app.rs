@@ -4,7 +4,9 @@ use crate::fs::{self, Entry, TrashItem};
 use crate::modal::Modal;
 use crate::vim::{self, Action, Mode, Motion, Vim};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border::Set as BorderSet;
+use ratatui::text::{Line, Span};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -309,7 +311,7 @@ pub struct Preview {
 
 pub enum PreviewKind {
     None,
-    Text(Vec<String>),
+    Text(Vec<Line<'static>>),
     Dir(Vec<Entry>),
     Info(Vec<String>),
     Image {
@@ -2798,7 +2800,7 @@ impl App {
                 .unwrap_or_else(|| "unknown".to_string())
         );
 
-        if self.cfg.code_previewer.trim() == "bat" && command_exists("bat") {
+        if command_exists("bat") {
             if let Some(lines) = bat_preview(&entry.path) {
                 self.preview = Preview {
                     kind: PreviewKind::Text(lines),
@@ -2811,10 +2813,10 @@ impl App {
         match data {
             Some(bytes) if !bytes.contains(&0) => {
                 let text = String::from_utf8_lossy(&bytes);
-                let lines: Vec<String> = text
+                let lines: Vec<Line<'static>> = text
                     .lines()
                     .take(2000)
-                    .map(|l| l.replace('\t', "    "))
+                    .map(|l| Line::from(l.replace('\t', "    ")))
                     .collect();
                 self.preview = Preview {
                     kind: PreviewKind::Text(lines),
@@ -2829,11 +2831,13 @@ impl App {
     }
 }
 
-fn bat_preview(path: &Path) -> Option<Vec<String>> {
+/// `bat` output with ANSI colours, converted to ratatui lines. Background
+/// colours are deliberately dropped so `transparent_background` keeps working.
+fn bat_preview(path: &Path) -> Option<Vec<Line<'static>>> {
     let out = std::process::Command::new("bat")
         .args([
             "--style=plain",
-            "--color=never",
+            "--color=always",
             "--paging=never",
             "--line-range=:2000",
         ])
@@ -2846,9 +2850,119 @@ fn bat_preview(path: &Path) -> Option<Vec<String>> {
     let text = String::from_utf8_lossy(&out.stdout);
     Some(
         text.lines()
-            .map(|l| l.replace('\t', "    "))
-            .collect::<Vec<_>>(),
+            .map(|l| parse_ansi_line(&l.replace('\t', "    ")))
+            .collect(),
     )
+}
+
+fn parse_ansi_line(input: &str) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut style = Style::default();
+    let mut text = String::new();
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            let mut seq = String::new();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+                seq.push(c);
+            }
+            if !text.is_empty() {
+                spans.push(Span::styled(std::mem::take(&mut text), style));
+            }
+            apply_sgr(&seq, &mut style);
+        } else {
+            text.push(c);
+        }
+    }
+    if !text.is_empty() {
+        spans.push(Span::styled(text, style));
+    }
+    Line::from(spans)
+}
+
+fn apply_sgr(seq: &str, style: &mut Style) {
+    let parts: Vec<&str> = seq.split(';').collect();
+    let mut i = 0;
+    while i < parts.len() {
+        let code = parts[i].parse::<u16>().unwrap_or(0);
+        match code {
+            0 => *style = Style::default(),
+            1 => *style = style.add_modifier(Modifier::BOLD),
+            2 => *style = style.add_modifier(Modifier::DIM),
+            3 => *style = style.add_modifier(Modifier::ITALIC),
+            4 => *style = style.add_modifier(Modifier::UNDERLINED),
+            7 => *style = style.add_modifier(Modifier::REVERSED),
+            22 => *style = style.remove_modifier(Modifier::BOLD | Modifier::DIM),
+            23 => *style = style.remove_modifier(Modifier::ITALIC),
+            24 => *style = style.remove_modifier(Modifier::UNDERLINED),
+            27 => *style = style.remove_modifier(Modifier::REVERSED),
+            30..=37 => {
+                *style = style.fg(basic_color(code - 30));
+            }
+            39 => *style = style.fg(Color::Reset),
+            40..=47 | 49 => {}
+            90..=97 => {
+                *style = style.fg(bright_color(code - 90));
+            }
+            38 | 48 => {
+                let color = match parts.get(i + 1).copied() {
+                    Some("5") => {
+                        let n = parts.get(i + 2).and_then(|p| p.parse::<u8>().ok());
+                        i += 2;
+                        n.map(Color::Indexed)
+                    }
+                    Some("2") => {
+                        let r = parts.get(i + 2).and_then(|p| p.parse::<u8>().ok());
+                        let g = parts.get(i + 3).and_then(|p| p.parse::<u8>().ok());
+                        let b = parts.get(i + 4).and_then(|p| p.parse::<u8>().ok());
+                        i += 4;
+                        match (r, g, b) {
+                            (Some(r), Some(g), Some(b)) => Some(Color::Rgb(r, g, b)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if code == 38 {
+                    if let Some(color) = color {
+                        *style = style.fg(color);
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn basic_color(n: u16) -> Color {
+    match n {
+        0 => Color::Black,
+        1 => Color::Red,
+        2 => Color::Green,
+        3 => Color::Yellow,
+        4 => Color::Blue,
+        5 => Color::Magenta,
+        6 => Color::Cyan,
+        _ => Color::Gray,
+    }
+}
+
+fn bright_color(n: u16) -> Color {
+    match n {
+        0 => Color::DarkGray,
+        1 => Color::LightRed,
+        2 => Color::LightGreen,
+        3 => Color::LightYellow,
+        4 => Color::LightBlue,
+        5 => Color::LightMagenta,
+        6 => Color::LightCyan,
+        _ => Color::White,
+    }
 }
 
 fn command_exists(name: &str) -> bool {
