@@ -1474,6 +1474,10 @@ impl App {
 
     fn new_panel(&mut self) {
         let cwd = self.panel().cwd.clone();
+        self.new_panel_at(cwd);
+    }
+
+    fn new_panel_at(&mut self, cwd: PathBuf) {
         let mut panel = Panel::new(cwd, self.show_hidden);
         panel.sort = self.panel().sort;
         panel.reverse = self.panel().reverse;
@@ -1967,6 +1971,18 @@ impl App {
         }
     }
 
+    fn resolve_arg(&self, arg: &str) -> PathBuf {
+        if arg.trim().is_empty() {
+            return config::home_dir();
+        }
+        let target = fs::expand_tilde(arg.trim());
+        if target.is_absolute() {
+            target
+        } else {
+            self.panel().cwd.join(target)
+        }
+    }
+
     fn run_command(&mut self, cmd: &str) {
         let cmd = cmd.trim();
         if cmd.is_empty() {
@@ -1978,22 +1994,26 @@ impl App {
         match name {
             "q" | "q!" | "quit" | "wq" => self.should_quit = true,
             "cd" => {
-                let target = if rest.is_empty() {
-                    config::home_dir()
-                } else {
-                    fs::expand_tilde(&rest)
-                };
-                let target = if target.is_absolute() {
-                    target
-                } else {
-                    self.panel().cwd.join(target)
-                };
+                let target = self.resolve_arg(&rest);
                 if target.is_dir() {
                     self.goto_path(target, None);
                 } else {
                     self.error(format!("not a directory: {}", target.display()));
                 }
             }
+            "open" => {
+                if rest.is_empty() {
+                    self.error("usage: :open <path>");
+                    return;
+                }
+                let target = self.resolve_arg(&rest);
+                if target.is_dir() {
+                    self.new_panel_at(target);
+                } else {
+                    self.error(format!("not a directory: {}", target.display()));
+                }
+            }
+            "split" => self.new_panel(),
             "mkdir" | "touch" => {
                 if rest.is_empty() {
                     self.error(format!("usage: :{} <name>", name));

@@ -59,7 +59,9 @@ pub const HELP: &[(&str, &str)] = &[
     ("s / z", "fd finder / zoxide"),
     ("ctrl+l / r", "refresh / rename"),
     ("q / Q", "quit"),
-    (":", "command line (:cd :sort :mkdir :touch :e ...)"),
+    (":", "command line (:cd :open :split :sort :mkdir :touch :e ...)"),
+    ("ctrl+n / ctrl+w", "new panel (split) / close panel"),
+    ("Tab / shift+Tab", "next / previous panel"),
     ("?", "close help"),
 ];
 

@@ -67,7 +67,7 @@ Superfile. Supported keys:
 | `D` | delete permanently (no undo) |
 | `P` | pin / unpin the current directory |
 | `/`, `n`, `N` | search |
-| `:` | command line (`:cd`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
+| `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
@@ -76,7 +76,7 @@ Superfile. Supported keys:
 | `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
 | `?` | help overlay |
-| `ctrl+n`, `ctrl+w` | new panel, close panel |
+| `ctrl+n`, `ctrl+w` | split a new panel in the current directory, close panel |
 | `Tab`, `shift+Tab` | next / previous panel |
 | `S` | focus the sidebar (`Esc` returns) |
 | `>` | run a shell command in the current directory |
@@ -89,7 +89,7 @@ Superfile. Supported keys:
 | --- | --- |
 | `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gt` `/tmp`, `gT` trash, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g.` hidden files |
 | `c` | `cc` path, `cd` directory, `cf` filename, `cn` name without extension, `cw` cwd, `cC` file URL, `cD` directory URL |
-| `t` | `tt`/`tn` new panel, `tw`/`tc` close, `t]` next, `t[` previous |
+| `t` | `tt`/`tn` new panel, `tw`/`tc` close, `t]`/`tl` next, `t[`/`th` previous |
 | `,` | `,a` name, `,s` size, `,m` time, `,e` extension, uppercase for reverse, `,r` reverse |
 
 Copied text goes to `wl-copy`, `xclip` or `xsel` when available, and falls back
