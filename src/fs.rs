@@ -434,54 +434,6 @@ pub fn restore_item(item: &TrashItem) -> io::Result<()> {
     Ok(())
 }
 
-/// Copy paths into `dest_dir`, returning (source, created) pairs.
-pub fn copy_paths(paths: &[PathBuf], dest_dir: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
-    let mut created = Vec::new();
-    for src in paths {
-        if !src.exists() {
-            continue;
-        }
-        if src.is_dir() && dest_dir.starts_with(src) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot paste a directory into itself",
-            ));
-        }
-        let name = src
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unnamed".to_string());
-        let dest = unique_dest(dest_dir, &name);
-        copy_to(src, &dest)?;
-        created.push((src.clone(), dest));
-    }
-    Ok(created)
-}
-
-/// Move paths into `dest_dir`, returning (from, to) pairs.
-pub fn move_paths(paths: &[PathBuf], dest_dir: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
-    let mut moved = Vec::new();
-    for src in paths {
-        if !src.exists() {
-            continue;
-        }
-        if src.is_dir() && dest_dir.starts_with(src) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot paste a directory into itself",
-            ));
-        }
-        let name = src
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unnamed".to_string());
-        let dest = unique_dest(dest_dir, &name);
-        move_path(src, &dest)?;
-        moved.push((src.clone(), dest));
-    }
-    Ok(moved)
-}
-
 pub fn delete_paths(paths: &[PathBuf]) -> io::Result<usize> {
     let mut removed = 0;
     for path in paths {

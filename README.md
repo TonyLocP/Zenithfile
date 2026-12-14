@@ -44,6 +44,17 @@ Superfile. Supported keys:
 - `metadata`, `enable_md5_checksum`, `zoxide_support`, `find_file_support`
 - `cd_on_quit`, `show_panel_footer_info`
 
+### Hotkeys
+
+`hotkeys.toml` is read next to `config.toml`. Custom bindings are additive: a
+key runs the matching Superfile action when it does not collide with a built-in
+vim key, so motions and operators always keep priority. Supported actions
+include `quit`, `cd_quit`, panel create/split/close/next/previous, list and page
+movement, editor open, copy/cut/paste/delete, compress/extract, pin, sort,
+hidden/footer toggles, help, zoxide, find, copy path/cwd, metadata, sidebar
+focus, command line, SPF prompt and search. Use Superfile's key spelling
+(`ctrl+x`, `shift+tab`, `pgup`, `enter`, `space`, single characters).
+
 ## Keys
 
 | Key | Action |

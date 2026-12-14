@@ -2,7 +2,7 @@ use crate::clipboard;
 use crate::config::{self, Config, Palette};
 use crate::fs::{self, Entry, TrashItem};
 use crate::modal::Modal;
-use crate::vim::{Action, Mode, Motion, Vim};
+use crate::vim::{self, Action, Mode, Motion, Vim};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::symbols::border::Set as BorderSet;
 use std::collections::{HashMap, HashSet};
@@ -337,6 +337,7 @@ pub struct App {
     pub palette: Palette,
     pub border: BorderSet,
     pub vim: Vim,
+    hotkeys: HashMap<vim::KeySig, Action>,
     pub panels: Vec<Panel>,
     pub active: usize,
     pub chooser_file: Option<PathBuf>,
@@ -444,6 +445,17 @@ impl App {
         panel.reverse = cfg.sort_order_reversed;
         panel.case_sensitive = cfg.case_sensitive_sort;
         panel.reload(show_hidden, select.as_deref());
+        let mut hotkeys: HashMap<vim::KeySig, Action> = HashMap::new();
+        for (name, keys) in config::load_hotkeys() {
+            let Some(action) = vim::hotkey_action(&name) else {
+                continue;
+            };
+            for spec in keys {
+                if let Some(sig) = vim::KeySig::parse(&spec) {
+                    hotkeys.insert(sig, action.clone());
+                }
+            }
+        }
         let panels = vec![panel];
         let (job_tx, job_rx) = mpsc::channel();
         let mut app = Self {
@@ -452,6 +464,7 @@ impl App {
             palette,
             border,
             vim: Vim::new(),
+            hotkeys,
             panels,
             active: 0,
             chooser_file: None,
@@ -578,6 +591,10 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        if !cut && paths.iter().any(|p| p.is_dir() && cwd.starts_with(p)) {
+            self.error("cannot paste a directory into itself");
+            return;
+        }
         let kind = if cut { JobKind::Move } else { JobKind::Copy };
         let id = self.next_job_id;
         self.next_job_id += 1;
@@ -694,8 +711,28 @@ impl App {
                 self.info("selection cleared");
             }
         }
-        let action = self.vim.handle(key);
+        let mut action = self.vim.handle(key);
         let in_search = self.vim.mode == Mode::Search;
+        if action == Action::Nop
+            && matches!(self.vim.mode, Mode::Normal | Mode::Visual)
+            && !self.vim.pending()
+            && !self.focus_sidebar
+        {
+            if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+                match custom {
+                    Action::CommandStart => self.vim.start_input(Mode::Command, String::new()),
+                    Action::ShellStart => self.vim.start_input(Mode::Shell, String::new()),
+                    Action::CreateStart => self.vim.start_input(Mode::Create, String::new()),
+                    Action::SearchStart => self.vim.start_input(Mode::Search, String::new()),
+                    Action::VisualStart => {
+                        self.vim.mode = Mode::Visual;
+                        self.visual_anchor = Some(self.panel().cursor);
+                    }
+                    _ => {}
+                }
+                action = custom;
+            }
+        }
         if action == Action::Repeat {
             match self.last_change.clone() {
                 Some(last) => self.apply(last),

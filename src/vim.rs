@@ -144,6 +144,150 @@ pub enum Action {
     Nop,
 }
 
+/// A terminal key normalised for matching `hotkeys.toml` entries.
+///
+/// Shift is folded into the character case, so `A` and `shift+a` match the
+/// same event whether or not the terminal reports the SHIFT modifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KeySig {
+    pub code: KeyCode,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+impl KeySig {
+    pub fn from_event(key: KeyEvent) -> Self {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let (code, shift) = match key.code {
+            KeyCode::Char(c) if c.is_ascii_uppercase() => {
+                (KeyCode::Char(c.to_ascii_lowercase()), true)
+            }
+            KeyCode::Char(c) => (KeyCode::Char(c), false),
+            KeyCode::Tab | KeyCode::BackTab => (key.code, false),
+            other => (other, key.modifiers.contains(KeyModifiers::SHIFT)),
+        };
+        Self {
+            code,
+            ctrl,
+            alt,
+            shift,
+        }
+    }
+
+    pub fn parse(spec: &str) -> Option<Self> {
+        let spec = spec.trim();
+        if spec.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<&str> = spec.split('+').collect();
+        let base = parts.pop()?;
+        let mut ctrl = false;
+        let mut alt = false;
+        let mut shift = false;
+        for part in parts {
+            match part.trim().to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => ctrl = true,
+                "alt" | "meta" => alt = true,
+                "shift" => shift = true,
+                _ => {}
+            }
+        }
+        let mut code = match base.trim().to_ascii_lowercase().as_str() {
+            "enter" | "return" => KeyCode::Enter,
+            "esc" | "escape" => KeyCode::Esc,
+            "tab" => KeyCode::Tab,
+            "backtab" => KeyCode::BackTab,
+            "space" => KeyCode::Char(' '),
+            "backspace" => KeyCode::Backspace,
+            "delete" | "del" => KeyCode::Delete,
+            "insert" | "ins" => KeyCode::Insert,
+            "home" => KeyCode::Home,
+            "end" => KeyCode::End,
+            "pageup" | "pgup" => KeyCode::PageUp,
+            "pagedown" | "pgdown" => KeyCode::PageDown,
+            "up" => KeyCode::Up,
+            "down" => KeyCode::Down,
+            "left" => KeyCode::Left,
+            "right" => KeyCode::Right,
+            _ => {
+                let base = base.trim();
+                let mut chars = base.chars();
+                let c = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                if c.is_ascii_uppercase() {
+                    shift = true;
+                    KeyCode::Char(c.to_ascii_lowercase())
+                } else {
+                    KeyCode::Char(c)
+                }
+            }
+        };
+        if code == KeyCode::Tab && shift {
+            code = KeyCode::BackTab;
+        }
+        if code == KeyCode::BackTab {
+            shift = false;
+        }
+        Some(Self {
+            code,
+            ctrl,
+            alt,
+            shift,
+        })
+    }
+}
+
+/// Map a `hotkeys.toml` action name onto our vim-oriented action set.
+/// Unknown actions are ignored so new superfile options stay harmless.
+pub fn hotkey_action(name: &str) -> Option<Action> {
+    Some(match name {
+        "confirm" => Action::Enter,
+        "cd_quit" => Action::QuitCd,
+        "quit" => Action::Quit,
+        "list_up" => Action::Move(Motion::Up, 1),
+        "list_down" => Action::Move(Motion::Down, 1),
+        "page_up" => Action::Move(Motion::PageUp, 1),
+        "page_down" => Action::Move(Motion::PageDown, 1),
+        "close_file_panel" => Action::ClosePanel,
+        "create_new_file_panel" | "split_file_panel" => Action::NewPanel,
+        "next_file_panel" => Action::NextPanel,
+        "previous_file_panel" => Action::PrevPanel,
+        "toggle_file_preview_panel" => Action::TogglePreview,
+        "open_sort_options_menu" => Action::OpenSort,
+        "toggle_reverse_sort" => Action::SortReverse,
+        "focus_on_sidebar" => Action::FocusSidebar,
+        "focus_on_metadata" => Action::OpenMeta,
+        "file_panel_item_create" => Action::CreateStart,
+        "file_panel_item_rename" => Action::RenameStart,
+        "copy_items" => Action::Yank(1, false),
+        "cut_items" => Action::Cut(1, false),
+        "delete_items" => Action::Trash(1, false),
+        "paste_items" => Action::Paste,
+        "permanently_delete_items" => Action::DeleteForever,
+        "compress_file" => Action::Compress,
+        "extract_file" => Action::Extract,
+        "open_file_with_editor" => Action::EditFile,
+        "open_current_directory_with_editor" => Action::EditDir,
+        "pinned_directory" => Action::PinDir,
+        "toggle_dot_file" => Action::ToggleHidden,
+        "change_panel_mode" => Action::VisualStart,
+        "open_help_menu" => Action::Help,
+        "open_spf_prompt" => Action::ShellStart,
+        "open_command_line" => Action::CommandStart,
+        "search_bar" => Action::SearchStart,
+        "open_zoxide" => Action::Zoxide,
+        "find_file" => Action::Fd,
+        "copy_path" => Action::CopyPath,
+        "copy_present_working_directory" => Action::CopyCwd,
+        "toggle_footer" => Action::ToggleFooter,
+        _ => return None,
+    })
+}
+
 pub struct Vim {
     pub mode: Mode,
     pub input: String,
@@ -202,6 +346,16 @@ impl Vim {
 
     pub fn input_cursor(&self) -> usize {
         self.input_cursor
+    }
+
+    /// True while a count, operator, prefix, register or mark is being typed.
+    pub fn pending(&self) -> bool {
+        self.count.is_some()
+            || self.op.is_some()
+            || self.g_pending
+            || self.prefix.is_some()
+            || self.awaiting_register
+            || self.mark.is_some()
     }
 
     pub fn pending_display(&self) -> String {        let mut s = String::new();
@@ -977,4 +1131,41 @@ mod tests {
         vim.handle(key('X'));
         assert_eq!(vim.input, "abXc");
     }
+    #[test]
+    fn parses_hotkey_specs() {
+        let sig = KeySig::parse("ctrl+c").unwrap();
+        assert_eq!(sig.code, KeyCode::Char('c'));
+        assert!(sig.ctrl && !sig.shift);
+        assert_eq!(
+            sig,
+            KeySig::from_event(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        );
+
+        let sig = KeySig::parse("Q").unwrap();
+        assert_eq!(sig.code, KeyCode::Char('q'));
+        assert!(sig.shift);
+        assert_eq!(
+            sig,
+            KeySig::from_event(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT))
+        );
+
+        let sig = KeySig::parse("shift+tab").unwrap();
+        assert_eq!(sig.code, KeyCode::BackTab);
+        assert_eq!(
+            sig,
+            KeySig::from_event(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        );
+
+        assert_eq!(KeySig::parse("pgdown").unwrap().code, KeyCode::PageDown);
+        assert_eq!(KeySig::parse("").unwrap_or(sig).code, KeyCode::BackTab);
+    }
+
+    #[test]
+    fn maps_superfile_hotkey_names() {
+        assert_eq!(hotkey_action("paste_items"), Some(Action::Paste));
+        assert_eq!(hotkey_action("split_file_panel"), Some(Action::NewPanel));
+        assert_eq!(hotkey_action("toggle_footer"), Some(Action::ToggleFooter));
+        assert_eq!(hotkey_action("no_such_action"), None);
+    }
+
 }

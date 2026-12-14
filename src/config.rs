@@ -702,6 +702,31 @@ fn unquote(value: &str) -> Option<String> {
     Some(out)
 }
 
+/// Read superfile's flat `hotkeys.toml` map of action -> key list.
+pub fn load_hotkeys() -> HashMap<String, Vec<String>> {
+    let path = config_dir().join("hotkeys.toml");
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for raw in src.lines() {
+        let line = strip_comment(raw);
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        out.insert(key.to_string(), parse_list(value));
+    }
+    out
+}
+
 pub fn load() -> LoadedConfig {
     let dir = config_dir();
     let config_path = std::env::var_os("SPF_CONFIG_FILE")
