@@ -811,6 +811,15 @@ fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(counter, Style::default().fg(pal.footer_fg)),
             Span::styled(path, Style::default().fg(pal.footer_fg)),
         ]));
+        if app.focus_jobs && lines.len() - 1 == app.job_cursor {
+            let line = lines.pop().unwrap_or_default();
+            lines.push(line.style(
+                Style::default()
+                    .bg(pal.item_selected_bg)
+                    .fg(pal.item_selected_fg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
     }
     frame.render_widget(
         Paragraph::new(lines).style(Style::default().bg(pal.footer_bg).fg(pal.footer_fg)),

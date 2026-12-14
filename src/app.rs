@@ -308,6 +308,14 @@ pub struct Message {
 enum JobKind {
     Copy,
     Move,
+    Trash,
+    Delete,
+}
+
+enum JobResult {
+    Transferred(Vec<(PathBuf, PathBuf)>),
+    Trashed(Vec<TrashItem>),
+    Deleted(usize),
 }
 
 pub struct Job {
@@ -328,7 +336,9 @@ enum JobEvent {
     Done {
         id: u64,
         kind: JobKind,
-        result: Result<Vec<(PathBuf, PathBuf)>, String>,
+        result: Result<JobResult, String>,
+        paths: Vec<PathBuf>,
+        error: Option<String>,
     },
 }
 
@@ -352,6 +362,8 @@ pub struct App {
     pub show_hidden: bool,
     pub sidebar: Sidebar,
     pub focus_sidebar: bool,
+    pub focus_jobs: bool,
+    pub job_cursor: usize,
     pub modal: Option<Modal>,
     pub registers: HashMap<char, Register>,
     pub unnamed: Option<Register>,
@@ -375,19 +387,27 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(start: Option<PathBuf>) -> Self {
+    pub fn new(mut paths: Vec<PathBuf>) -> Self {
         let loaded = config::load();
         let mut palette = Palette::from_theme(&loaded.theme);
         let border = loaded.config.border_set();
         let fallback = std::env::current_dir().unwrap_or_else(|_| config::home_dir());
         let default_directory = loaded.config.default_directory.clone();
-        let start = start.map(|p| {
-            if p.is_absolute() {
-                p
-            } else {
-                fallback.join(p)
-            }
-        });
+        let mut paths: Vec<PathBuf> = paths
+            .drain(..)
+            .map(|p| {
+                if p.is_absolute() {
+                    p
+                } else {
+                    fallback.join(p)
+                }
+            })
+            .collect();
+        let start = if paths.is_empty() {
+            None
+        } else {
+            Some(paths.remove(0))
+        };
         let (mut cwd, select) = match start {
             Some(path) if path.is_file() => {
                 let name = path
@@ -417,7 +437,7 @@ impl App {
                 };
                 (configured, None)
             }
-            None => (fallback, None),
+            None => (fallback.clone(), None),
         };
         cwd = cwd.canonicalize().unwrap_or(cwd);
         let panel_cwd = cwd.clone();
@@ -478,6 +498,8 @@ impl App {
             show_hidden,
             sidebar,
             focus_sidebar: false,
+            focus_jobs: false,
+            job_cursor: 0,
             modal: None,
             registers: HashMap::new(),
             unnamed: None,
@@ -499,6 +521,21 @@ impl App {
             suppress_history: false,
             should_quit: false,
         };
+        for path in paths {
+            if path.is_file() {
+                let name = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string());
+                let parent = path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| fallback.clone());
+                app.new_panel_at(parent);
+                app.reload_panel(name.as_deref());
+            } else if path.is_dir() {
+                app.new_panel_at(path);
+            }
+        }
         app.refresh_preview();
         app
     }
@@ -539,6 +576,12 @@ impl App {
 
     pub fn tick(&mut self) {
         self.poll_jobs();
+        if self.jobs.is_empty() {
+            self.focus_jobs = false;
+            self.job_cursor = 0;
+        } else {
+            self.job_cursor = self.job_cursor.min(self.jobs.len() - 1);
+        }
         if let Some(modal) = self.modal.as_mut() {
             modal.tick();
         }
@@ -564,23 +607,64 @@ impl App {
                         job.path = path;
                     }
                 }
-                JobEvent::Done { id, kind, result } => {
+                JobEvent::Done {
+                    id,
+                    kind,
+                    result,
+                    paths,
+                    error,
+                } => {
                     self.jobs.retain(|job| job.id != id);
                     match result {
-                        Ok(pairs) if !pairs.is_empty() => {
-                            let count = pairs.len();
-                            let op = if kind == JobKind::Copy {
-                                UndoOp::Copy(pairs)
+                        Ok(JobResult::Transferred(pairs)) => {
+                            if pairs.is_empty() {
+                                self.error("nothing to copy or move");
                             } else {
-                                UndoOp::Move(pairs)
-                            };
-                            self.push_undo(op);
-                            self.reload_panel(None);
-                            let verb = if kind == JobKind::Copy { "copied" } else { "moved" };
-                            self.info(format!("{verb} {count} item(s)"));
+                                let count = pairs.len();
+                                let op = if kind == JobKind::Copy {
+                                    UndoOp::Copy(pairs)
+                                } else {
+                                    UndoOp::Move(pairs)
+                                };
+                                self.push_undo(op);
+                                self.reload_panel(None);
+                                let verb = if kind == JobKind::Copy { "copied" } else { "moved" };
+                                self.info(format!("{verb} {count} item(s)"));
+                            }
                         }
-                        Ok(_) => self.error("nothing to copy or move"),
-                        Err(err) => self.error(format!("operation failed: {err}")),
+                        Ok(JobResult::Trashed(items)) => {
+                            if items.is_empty() {
+                                self.error("nothing to trash");
+                            } else {
+                                for path in &paths {
+                                    self.panel_mut().selected.remove(path);
+                                }
+                                let count = items.len();
+                                self.push_undo(UndoOp::Trash(items));
+                                self.visual_anchor = None;
+                                self.reload_panel(None);
+                                self.info(format!("moved {count} item(s) to trash (u to undo)"));
+                            }
+                        }
+                        Ok(JobResult::Deleted(n)) => {
+                            if n == 0 {
+                                self.error("nothing deleted");
+                            } else {
+                                for path in &paths {
+                                    self.panel_mut().selected.remove(path);
+                                }
+                                self.visual_anchor = None;
+                                self.reload_panel(None);
+                                self.info(format!("permanently deleted {n} item(s)"));
+                            }
+                        }
+                        Err(err) => {
+                            self.reload_panel(None);
+                            self.error(format!("operation failed: {err}"));
+                        }
+                    }
+                    if let Some(err) = error {
+                        self.error(err);
                     }
                 }
             }
@@ -596,19 +680,13 @@ impl App {
             return;
         }
         let kind = if cut { JobKind::Move } else { JobKind::Copy };
-        let id = self.next_job_id;
-        self.next_job_id += 1;
-        self.jobs.push(Job {
-            id,
-            label: if cut { "move".to_string() } else { "copy".to_string() },
-            done: 0,
-            total: paths.len(),
-            path: String::new(),
-        });
+        let id = self.new_job(kind);
         let tx = self.job_tx.clone();
+        let job_paths = paths.clone();
         std::thread::spawn(move || {
             let total = paths.len();
             let mut pairs = Vec::new();
+            let mut first_error = None;
             for (i, src) in paths.iter().enumerate() {
                 if !src.exists() {
                     continue;
@@ -629,15 +707,13 @@ impl App {
                 } else {
                     fs::copy_to(src, &dest)
                 };
-                if let Err(err) = result {
-                    let _ = tx.send(JobEvent::Done {
-                        id,
-                        kind,
-                        result: Err(err.to_string()),
-                    });
-                    return;
+                match result {
+                    Ok(()) => pairs.push((src.clone(), dest)),
+                    Err(err) if first_error.is_none() => {
+                        first_error = Some(format!("{}: {err}", src.display()));
+                    }
+                    Err(_) => {}
                 }
-                pairs.push((src.clone(), dest));
                 let _ = tx.send(JobEvent::Progress {
                     id,
                     done: i + 1,
@@ -648,9 +724,89 @@ impl App {
             let _ = tx.send(JobEvent::Done {
                 id,
                 kind,
-                result: Ok(pairs),
+                result: Ok(JobResult::Transferred(pairs)),
+                paths: job_paths,
+                error: first_error,
             });
         });
+    }
+
+    fn start_mutation(&mut self, paths: Vec<PathBuf>, kind: JobKind) {
+        if paths.is_empty() {
+            return;
+        }
+        let id = self.new_job(kind);
+        let tx = self.job_tx.clone();
+        let job_paths = paths.clone();
+        std::thread::spawn(move || {
+            let total = paths.len();
+            let mut trashed = Vec::new();
+            let mut deleted = 0;
+            let mut first_error = None;
+            for (i, src) in paths.iter().enumerate() {
+                let name = src
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "unnamed".to_string());
+                let _ = tx.send(JobEvent::Progress {
+                    id,
+                    done: i,
+                    total,
+                    path: name.clone(),
+                });
+                let result = if kind == JobKind::Trash {
+                    fs::trash_paths(std::slice::from_ref(src)).map(|mut items| {
+                        trashed.append(&mut items);
+                    })
+                } else {
+                    fs::delete_paths(std::slice::from_ref(src)).map(|n| {
+                        deleted += n;
+                    })
+                };
+                if let Err(err) = result {
+                    if first_error.is_none() {
+                        first_error = Some(format!("{}: {err}", src.display()));
+                    }
+                }
+                let _ = tx.send(JobEvent::Progress {
+                    id,
+                    done: i + 1,
+                    total,
+                    path: name,
+                });
+            }
+            let result = if kind == JobKind::Trash {
+                JobResult::Trashed(trashed)
+            } else {
+                JobResult::Deleted(deleted)
+            };
+            let _ = tx.send(JobEvent::Done {
+                id,
+                kind,
+                result: Ok(result),
+                paths: job_paths,
+                error: first_error,
+            });
+        });
+    }
+
+    fn new_job(&mut self, kind: JobKind) -> u64 {
+        let id = self.next_job_id;
+        self.next_job_id += 1;
+        let label = match kind {
+            JobKind::Copy => "copy",
+            JobKind::Move => "move",
+            JobKind::Trash => "trash",
+            JobKind::Delete => "delete",
+        };
+        self.jobs.push(Job {
+            id,
+            label: label.to_string(),
+            done: 0,
+            total: 0,
+            path: String::new(),
+        });
+        id
     }
 
     fn render_image_preview(&mut self) {
@@ -700,6 +856,10 @@ impl App {
             }
             if key.code == KeyCode::BackTab {
                 self.prev_panel();
+                return;
+            }
+            if self.focus_jobs {
+                self.handle_jobs_key(key);
                 return;
             }
             if self.focus_sidebar {
@@ -765,6 +925,26 @@ impl App {
                 }
             }
             KeyCode::Char('q') => self.should_quit = true,
+            _ => {}
+        }
+    }
+
+    fn handle_jobs_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                if self.job_cursor + 1 < self.jobs.len() {
+                    self.job_cursor += 1;
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.job_cursor = self.job_cursor.saturating_sub(1);
+            }
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => self.focus_jobs = false,
+            KeyCode::Enter => {
+                if let Some(job) = self.jobs.get(self.job_cursor) {
+                    self.info(format!("{} {}: {}", job.label, job.path, if job.total > 0 { format!("{}/{}", job.done, job.total) } else { "starting".to_string() }));
+                }
+            }
             _ => {}
         }
     }
@@ -972,7 +1152,12 @@ impl App {
                 } else {
                     "hidden files hidden"
                 });
-                self.reload_panel(None);
+                let show_hidden = self.show_hidden;
+                for panel in &mut self.panels {
+                    panel.reload(show_hidden, None);
+                }
+                self.preview_path = None;
+                self.refresh_preview();
             }
             Action::Refresh => {
                 self.reload_panel(None);
@@ -1023,13 +1208,21 @@ impl App {
             Action::NextPanel => self.next_panel(),
             Action::PrevPanel => self.prev_panel(),
             Action::ShellStart => {}
-            Action::ShellCommit(cmd) => self.run_shell(&cmd),
+            Action::ShellCommit(cmd) => self.run_spf_prompt(&cmd),
             Action::ShellCancel => {}
             Action::SortName(rev) => self.set_sort(fs::SortKey::Name, rev),
             Action::SortSize(rev) => self.set_sort(fs::SortKey::Size, rev),
             Action::SortTime(rev) => self.set_sort(fs::SortKey::Time, rev),
             Action::SortExt(rev) => self.set_sort(fs::SortKey::Ext, rev),
             Action::FocusSidebar => self.focus_sidebar = true,
+            Action::FocusJobs => {
+                if self.jobs.is_empty() {
+                    self.error("no processes");
+                } else {
+                    self.focus_jobs = !self.focus_jobs;
+                    self.job_cursor = 0;
+                }
+            }
             Action::OpenSort => {
                 if self.modal.is_none() {
                     self.modal = Some(Modal::sort());
@@ -1233,20 +1426,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        match fs::trash_paths(&paths) {
-            Ok(items) if !items.is_empty() => {
-                for p in &paths {
-                    self.panel_mut().selected.remove(p);
-                }
-                let count = items.len();
-                self.push_undo(UndoOp::Trash(items));
-                self.visual_anchor = None;
-                self.reload_panel(None);
-                self.info(format!("moved {} item(s) to trash (u to undo)", count));
-            }
-            Ok(_) => self.error("nothing to trash"),
-            Err(e) => self.error(format!("trash failed: {e}")),
-        }
+        self.start_mutation(paths, JobKind::Trash);
     }
 
     fn toggle_select_all(&mut self) {
@@ -1321,6 +1501,34 @@ impl App {
     }
 
     fn undo(&mut self) {
+        let trash_files = config::xdg_data_home().join("Trash/files");
+        if self.panel().cwd.starts_with(&trash_files) {
+            let indices = self.target_indices(1, false);
+            let paths: Vec<PathBuf> = indices
+                .iter()
+                .filter_map(|&i| self.panel().entries.get(i).map(|e| e.path.clone()))
+                .collect();
+            if paths.is_empty() {
+                self.error("nothing to restore");
+                return;
+            }
+            let mut restored = 0;
+            let mut last_err = None;
+            for path in &paths {
+                match fs::trash_restore(path) {
+                    Ok(_) => restored += 1,
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            self.visual_anchor = None;
+            self.reload_panel(None);
+            if let Some(e) = last_err {
+                self.error(format!("restored {} item(s), last error: {}", restored, e));
+            } else {
+                self.info(format!("restored {} item(s) from trash", restored));
+            }
+            return;
+        }
         let Some(op) = self.undo.pop() else {
             self.error("nothing to undo");
             return;
@@ -1488,6 +1696,15 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    fn run_spf_prompt(&mut self, cmd: &str) {
+        let name = cmd.split_whitespace().next().unwrap_or("");
+        if matches!(name, "open" | "split" | "cd") {
+            self.run_command(cmd);
+        } else {
+            self.run_shell(cmd);
         }
     }
 
@@ -1725,17 +1942,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        match fs::delete_paths(&paths) {
-            Ok(n) => {
-                for path in &paths {
-                    self.panel_mut().selected.remove(path);
-                }
-                self.visual_anchor = None;
-                self.reload_panel(None);
-                self.info(format!("permanently deleted {} item(s)", n));
-            }
-            Err(e) => self.error(format!("delete failed: {e}")),
-        }
+        self.start_mutation(paths, JobKind::Delete);
     }
 
     fn toggle_pin(&mut self) {
@@ -2025,11 +2232,16 @@ impl App {
         if cmd.is_empty() {
             return;
         }
+        if let Some(rest) = cmd.strip_prefix('!') {
+            self.run_shell(rest.trim());
+            return;
+        }
         let mut parts = cmd.split_whitespace();
         let name = parts.next().unwrap_or("");
         let rest = parts.collect::<Vec<_>>().join(" ");
         match name {
             "q" | "q!" | "quit" | "wq" => self.should_quit = true,
+            "!" | "sh" | "shell" => self.run_shell(&rest),
             "cd" => {
                 let target = self.resolve_arg(&rest);
                 if target.is_dir() {
@@ -2119,7 +2331,7 @@ impl App {
                 }
             }
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo · ctrl+r redo · J/K scroll · f preview · o sort menu · I metadata · / search · : command · s find · z zoxide · gg/gh/gc/gd/gt/gT/gr · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · > shell · ? help");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo (restore in trash) · ctrl+r redo · J/K scroll · f preview · o sort menu · I metadata · / search · : command · s find · z zoxide · gg/gh/gc/gd/gt/gT/gr · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · ctrl+p processes · > SPF prompt · :!cmd shell · ? help");
             }
             _ => self.error(format!("unknown command: {name}")),
         }

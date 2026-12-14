@@ -127,6 +127,7 @@ pub enum Action {
     SortTime(bool),
     SortExt(bool),
     FocusSidebar,
+    FocusJobs,
     OpenSort,
     OpenMeta,
     QuitCd,
@@ -260,6 +261,7 @@ pub fn hotkey_action(name: &str) -> Option<Action> {
         "open_sort_options_menu" => Action::OpenSort,
         "toggle_reverse_sort" => Action::SortReverse,
         "focus_on_sidebar" => Action::FocusSidebar,
+        "focus_on_process_bar" => Action::FocusJobs,
         "focus_on_metadata" => Action::OpenMeta,
         "file_panel_item_create" => Action::CreateStart,
         "file_panel_item_rename" => Action::RenameStart,
@@ -469,6 +471,7 @@ impl Vim {
                 KeyCode::Char('c') => Action::Quit,
                 KeyCode::Char('a') => Action::Compress,
                 KeyCode::Char('e') => Action::Extract,
+                KeyCode::Char('p') => Action::FocusJobs,
                 _ => Action::Nop,
             };
         }

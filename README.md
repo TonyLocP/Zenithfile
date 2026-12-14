@@ -78,7 +78,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `D` | delete permanently (no undo) |
 | `P` | pin / unpin the current directory |
 | `/`, `n`, `N` | search |
-| `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`) |
+| `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`) |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
@@ -90,7 +90,8 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `ctrl+n`, `ctrl+w` | split a new panel in the current directory, close panel |
 | `Tab`, `shift+Tab` | next / previous panel |
 | `S` | focus the sidebar (`Esc` returns) |
-| `>` | run a shell command in the current directory |
+| `>` | SPF prompt: `open`/`split`/`cd`, or any other shell command |
+| `ctrl+p` | focus the process bar (`j`/`k` browse, `Esc` back) |
 | `ctrl+l`, `q` | refresh, quit |
 | `Q` | quit and write `lastdir` for `cd`-on-quit shell integration |
 
@@ -110,12 +111,14 @@ to OSC 52. The hidden-file and footer toggles persist in Superfile's own
 ## Command line
 
 ```sh
-spf-rs [PATH]                    # a file selects it, a directory starts there
+spf-rs [PATH]...                 # one panel per path; a file selects itself
 spf-rs --chooser-file FILE       # e/E write the selection to FILE and quit
 spf-rs --print-last-dir          # print the focused directory on exit
 spf-rs path-list                 # config, data and state paths
 spf-rs path-list --lastdir-file  # the lastdir file used by cd-on-quit
 spf-rs --config-file FILE        # use another config.toml
+spf-rs --hotkey-file FILE        # use another hotkeys.toml
+spf-rs --with-config-override debug=true   # repeatable KEY=VALUE overrides
 ```
 
 `Q` writes `cd '<directory>'` to the state file, matching Superfile's

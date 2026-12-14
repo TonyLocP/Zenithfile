@@ -16,7 +16,7 @@ use std::process::Command;
 use std::time::Duration;
 
 struct Cli {
-    path: Option<std::path::PathBuf>,
+    paths: Vec<std::path::PathBuf>,
     chooser_file: Option<std::path::PathBuf>,
     print_last_dir: bool,
 }
@@ -31,7 +31,7 @@ fn print_paths() {
 
 fn parse_cli() -> Cli {
     let mut out = Cli {
-        path: None,
+        paths: Vec::new(),
         chooser_file: None,
         print_last_dir: false,
     };
@@ -56,13 +56,18 @@ fn parse_cli() -> Cli {
         match name {
             "-h" | "--help" => {
                 println!(
-                    "spf-rs {} - terminal file manager\n\nUsage: spf-rs [OPTIONS] [PATH]\n\n\
-                     Options:\n  -c, --config-file PATH   use another config file\n  \
+                    "spf-rs {} - terminal file manager\n\nUsage: spf-rs [OPTIONS] [PATH]...\n\n\
+                     Options:\n  -c, --config-file PATH    use another config file\n  \
+                     -hf, --hotkey-file PATH   use another hotkeys.toml\n  \
+                     -wco, --with-config-override KEY=VALUE\n                            \
+                     override a config value (repeatable)\n  \
                      -cf, --chooser-file PATH  write the chosen path to PATH, then exit\n  \
                      -pld, --print-last-dir    print the focused directory on exit\n  \
                      -ld, --lastdir-file       print the path of the lastdir file\n  \
                      pl, --path-list           print configuration and data paths\n  \
                      -di, --debug-info         print debug information\n  \
+                     -fh, --fix-hotkeys        accepted for parity (files are shared)\n  \
+                     -fch, --fix-config-file   accepted for parity (files are shared)\n  \
                      -v, --version             print the version",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -101,14 +106,30 @@ fn parse_cli() -> Cli {
                 println!("{:<14} {}", "lastdir:", config::last_dir_file().display());
                 std::process::exit(0);
             }
-            "-hf" | "--hotkey-file" | "--with-config-override" | "-wco" => {
-                let _ = value(&mut i);
+            "-hf" | "--hotkey-file" => {
+                if let Some(path) = value(&mut i) {
+                    std::env::set_var("SPF_HOTKEY_FILE", path);
+                }
+            }
+            "-wco" | "--with-config-override" => {
+                if let Some(pair) = value(&mut i) {
+                    let mut all = std::env::var("SPF_CONFIG_OVERRIDES").unwrap_or_default();
+                    if !all.is_empty() {
+                        all.push('\n');
+                    }
+                    all.push_str(&pair);
+                    std::env::set_var("SPF_CONFIG_OVERRIDES", all);
+                }
+            }
+            "-fh" | "--fix-hotkeys" | "-fch" | "--fix-config-file" => {
+                println!("spf-rs shares superfile's config files; nothing to add");
+                std::process::exit(0);
             }
             _ if name.starts_with('-') => {
                 eprintln!("spf-rs: unknown option {name}\nTry --help.");
                 std::process::exit(2);
             }
-            _ => out.path = Some(std::path::PathBuf::from(arg)),
+            _ => out.paths.push(std::path::PathBuf::from(arg)),
         }
         i += 1;
     }
@@ -119,7 +140,7 @@ fn main() -> io::Result<()> {
     let cli = parse_cli();
     let mut terminal = ratatui::init();
     let enhanced = enable_keyboard_enhancement();
-    let mut app = app::App::new(cli.path);
+    let mut app = app::App::new(cli.paths);
     app.chooser_file = cli.chooser_file;
     app.print_last_dir = cli.print_last_dir;
     let result = run(&mut terminal, &mut app, enhanced);

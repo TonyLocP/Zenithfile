@@ -704,7 +704,9 @@ fn unquote(value: &str) -> Option<String> {
 
 /// Read superfile's flat `hotkeys.toml` map of action -> key list.
 pub fn load_hotkeys() -> HashMap<String, Vec<String>> {
-    let path = config_dir().join("hotkeys.toml");
+    let path = std::env::var_os("SPF_HOTKEY_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config_dir().join("hotkeys.toml"));
     let Ok(src) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
@@ -733,7 +735,23 @@ pub fn load() -> LoadedConfig {
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("config.toml"));
     let config_src = std::fs::read_to_string(config_path).unwrap_or_default();
-    let mut config = Config::from_map(&parse_simple(&config_src));
+    let mut map = parse_simple(&config_src);
+    if let Ok(overrides) = std::env::var("SPF_CONFIG_OVERRIDES") {
+        for item in overrides.lines() {
+            let Some((key, value)) = item.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            map.insert(
+                key.to_string(),
+                value.trim().trim_matches('"').trim_matches('\'').to_string(),
+            );
+        }
+    }
+    let mut config = Config::from_map(&map);
     config.open_with = parse_open_with(&config_src);
 
     let theme_name = if config.theme.trim().is_empty() {

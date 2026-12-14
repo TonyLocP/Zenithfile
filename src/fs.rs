@@ -414,6 +414,63 @@ pub fn trash_paths(paths: &[PathBuf]) -> io::Result<Vec<TrashItem>> {
     Ok(out)
 }
 
+/// Decode the percent escapes used by the freedesktop trash info files.
+pub fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let Some(hex) = s.get(i + 1..i + 3) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Restore one item from the local trash back to the path recorded in its
+/// `.trashinfo` file. Returns the restored path.
+pub fn trash_restore(path: &Path) -> io::Result<PathBuf> {
+    let base = crate::config::xdg_data_home().join("Trash");
+    let files = base.join("files");
+    if !path.starts_with(&files) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a trash file",
+        ));
+    }
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let info_path = base.join("info").join(format!("{name}.trashinfo"));
+    let info = fs::read_to_string(&info_path)?;
+    let original = info
+        .lines()
+        .find_map(|line| line.strip_prefix("Path="))
+        .map(|value| PathBuf::from(percent_decode(value.trim())))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "trash info has no Path"))?;
+    if original.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", original.display()),
+        ));
+    }
+    if let Some(parent) = original.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    move_path(path, &original)?;
+    let _ = fs::remove_file(info_path);
+    Ok(original)
+}
+
 pub fn restore_item(item: &TrashItem) -> io::Result<()> {
     if item.original.exists() {
         return Err(io::Error::new(
@@ -435,6 +492,7 @@ pub fn restore_item(item: &TrashItem) -> io::Result<()> {
 }
 
 pub fn delete_paths(paths: &[PathBuf]) -> io::Result<usize> {
+    let trash_files = crate::config::xdg_data_home().join("Trash/files");
     let mut removed = 0;
     for path in paths {
         let meta = fs::symlink_metadata(path)?;
@@ -442,6 +500,14 @@ pub fn delete_paths(paths: &[PathBuf]) -> io::Result<usize> {
             fs::remove_dir_all(path)?;
         } else {
             fs::remove_file(path)?;
+        }
+        if path.starts_with(&trash_files) {
+            if let Some(name) = path.file_name() {
+                let info = crate::config::xdg_data_home()
+                    .join("Trash/info")
+                    .join(format!("{}.trashinfo", name.to_string_lossy()));
+                let _ = fs::remove_file(info);
+            }
         }
         removed += 1;
     }
