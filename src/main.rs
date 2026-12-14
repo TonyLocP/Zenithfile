@@ -7,8 +7,8 @@ mod ui;
 mod vim;
 
 use crossterm::event::{
-    self, Event, KeyEventKind, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen};
 use std::io;
@@ -139,7 +139,9 @@ fn parse_cli() -> Cli {
 fn main() -> io::Result<()> {
     let cli = parse_cli();
     let mut terminal = ratatui::init();
+    let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
     let enhanced = enable_keyboard_enhancement();
+    install_panic_hook(enhanced);
     let mut app = app::App::new(cli.paths);
     app.chooser_file = cli.chooser_file;
     app.print_last_dir = cli.print_last_dir;
@@ -147,6 +149,7 @@ fn main() -> io::Result<()> {
     if enhanced {
         let _ = crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
+    let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     if app.print_last_dir {
         println!("{}", app.panel().cwd.display());
@@ -167,12 +170,20 @@ fn enable_keyboard_enhancement() -> bool {
     {
         return false;
     }
+    true
+}
+
+/// Restore the terminal on panic. Keyboard enhancement is only present when the
+/// terminal accepted it, but mouse capture is always ours to release.
+fn install_panic_hook(enhanced: bool) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
+        if enhanced {
+            let _ = crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
         previous(info);
     }));
-    true
 }
 
 fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bool) -> io::Result<()> {
@@ -181,6 +192,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bo
         if event::poll(Duration::from_millis(60))? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => app.handle_key(key),
+                Event::Mouse(mouse) => app.handle_mouse(mouse),
                 Event::Resize(_, _) => {}
                 _ => {}
             }
@@ -209,6 +221,7 @@ fn run_external(
     if enhanced {
         let _ = crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
+    let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
     let _ = disable_raw_mode();
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen);
     let mut command = Command::new(&launch.program);
@@ -226,5 +239,6 @@ fn run_external(
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
         );
     }
+    let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
     result.map(|_| ())
 }

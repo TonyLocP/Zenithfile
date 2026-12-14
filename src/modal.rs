@@ -209,6 +209,18 @@ impl HelpModal {
     }
 }
 
+fn move_cursor_n(cursor: &mut usize, len: usize, step: usize, down: bool) {
+    if len == 0 {
+        *cursor = 0;
+        return;
+    }
+    *cursor = if down {
+        (*cursor + step).min(len - 1)
+    } else {
+        cursor.saturating_sub(step)
+    };
+}
+
 fn fuzzy_matches(haystack: &str, needle: &str) -> bool {
     let mut chars = haystack.chars().flat_map(char::to_lowercase);
     needle
@@ -226,6 +238,37 @@ pub enum ModalOutcome {
 }
 
 impl Modal {
+    /// Mouse-wheel scrolling, applied to whichever list the modal shows.
+    pub fn scroll(&mut self, up: bool, step: usize) {
+        match self {
+            Modal::Help(help) => {
+                let max = help.visible().len().saturating_sub(1);
+                help.offset = if up {
+                    help.offset.saturating_sub(step)
+                } else {
+                    (help.offset + step).min(max)
+                };
+            }
+            Modal::Meta(meta) => {
+                meta.offset = if up {
+                    meta.offset.saturating_sub(step)
+                } else {
+                    meta.offset + step
+                };
+            }
+            Modal::Zoxide(z) => move_cursor_n(&mut z.cursor, z.results.len(), step, !up),
+            Modal::Find(f) => move_cursor_n(&mut f.cursor, f.results.len(), step, !up),
+            Modal::Sort(s) => {
+                let max = SORT_OPTIONS.len().saturating_sub(1);
+                s.cursor = if up {
+                    s.cursor.saturating_sub(step)
+                } else {
+                    (s.cursor + step).min(max)
+                };
+            }
+        }
+    }
+
     pub fn zoxide() -> Self {
         Modal::Zoxide(ZoxideModal::new())
     }

@@ -3,7 +3,7 @@ use crate::config::{self, Config, Palette};
 use crate::fs::{self, Entry, TrashItem};
 use crate::modal::Modal;
 use crate::vim::{self, Action, Mode, Motion, Vim};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::symbols::border::Set as BorderSet;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -962,6 +962,38 @@ impl App {
         if in_filter && self.vim.mode == Mode::Filter {
             self.apply_live_filter();
         }
+    }
+
+    /// Superfile-style mouse wheel: scroll whatever currently has focus.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let up = match mouse.kind {
+            MouseEventKind::ScrollUp => true,
+            MouseEventKind::ScrollDown => false,
+            _ => return,
+        };
+        const STEP: usize = 5;
+        if self.quit_confirm.is_some() {
+            return;
+        }
+        if let Some(modal) = self.modal.as_mut() {
+            modal.scroll(up, STEP);
+            return;
+        }
+        if self.focus_jobs {
+            if up {
+                self.job_cursor = self.job_cursor.saturating_sub(STEP);
+            } else if !self.jobs.is_empty() {
+                self.job_cursor = (self.job_cursor + STEP).min(self.jobs.len() - 1);
+            }
+            return;
+        }
+        if self.focus_sidebar {
+            for _ in 0..STEP {
+                self.sidebar.select_next(!up);
+            }
+            return;
+        }
+        self.motion(if up { Motion::Up } else { Motion::Down }, STEP as u32);
     }
 
     fn handle_sidebar_key(&mut self, key: KeyEvent) {
