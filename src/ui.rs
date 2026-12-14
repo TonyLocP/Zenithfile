@@ -277,7 +277,7 @@ fn draw_quit_confirm(frame: &mut Frame, app: &App, area: Rect) {
     }
     let pal = app.palette;
     let width = 58u16.min(area.width.saturating_sub(4));
-    let height = 7u16.min(area.height.saturating_sub(2));
+    let height = 9u16.min(area.height.saturating_sub(2));
     let popup = Rect::new(
         (area.width.saturating_sub(width)) / 2,
         (area.height.saturating_sub(height)) / 2,
@@ -299,18 +299,36 @@ fn draw_quit_confirm(frame: &mut Frame, app: &App, area: Rect) {
     if inner.height < 2 {
         return;
     }
+    let running = app.jobs.len();
+    let status = if running == 0 {
+        " All background processes finished.".to_string()
+    } else {
+        format!(
+            " {running} background process{} still running.",
+            if running == 1 { "" } else { "es" }
+        )
+    };
     let lines = vec![
+        Line::from(Span::styled(status, Style::default().fg(pal.modal_fg))),
         Line::from(Span::styled(
-            format!(" {} background process(es) still running.", app.jobs.len()),
+            " Quit anyway?",
             Style::default().fg(pal.modal_fg),
         )),
         Line::from(vec![
-            Span::styled(" Quit anyway? ", Style::default().fg(pal.modal_fg)),
+            Span::raw(" "),
             Span::styled(
-                "[y/N]",
+                " (y) Quit ",
                 Style::default()
-                    .fg(pal.error)
+                    .fg(pal.modal_confirm_fg)
+                    .bg(pal.modal_confirm_bg)
                     .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                " (n) Cancel ",
+                Style::default()
+                    .fg(pal.modal_cancel_fg)
+                    .bg(pal.modal_cancel_bg),
             ),
         ]),
     ];
@@ -1214,7 +1232,14 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
             format!("{}  {} ", app.cfg.border_middle_right, icon),
             Style::default().fg(pal.modal_border),
         ),
-        Span::styled(title.to_string(), Style::default().fg(pal.hint)),
+        Span::styled(
+            title.to_string(),
+            Style::default().fg(if matches!(app.modal, Some(Modal::Help(_))) {
+                pal.help_title
+            } else {
+                pal.hint
+            }),
+        ),
         Span::styled(
             format!(" {}", app.cfg.border_middle_left),
             Style::default().fg(pal.modal_border),
@@ -1290,7 +1315,7 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
                 Line::from(vec![
                     Span::styled(
                         format!(" {:<width$}", key, width = key_w),
-                        Style::default().fg(pal.correct).bg(pal.modal_bg),
+                        Style::default().fg(pal.help_hotkey).bg(pal.modal_bg),
                     ),
                     Span::styled(
                         truncate_end(desc, desc_w),
