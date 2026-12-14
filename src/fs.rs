@@ -311,26 +311,40 @@ fn unique_name(dir: &Path, name: &str) -> (PathBuf, String) {
     }
 }
 
+/// Superfile's duplicate naming: `file.txt`, `file(1).txt`, `file(2).txt`.
+/// An existing numeric suffix is honoured, so `file(3).txt` becomes `file(4).txt`.
 pub fn unique_dest(dir: &Path, name: &str) -> PathBuf {
     let mut candidate = dir.join(name);
     if !candidate.exists() {
         return candidate;
     }
-    let stem = Path::new(name)
+    let path = Path::new(name);
+    let mut stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| name.to_string());
-    let ext = Path::new(name)
+    let ext = path
         .extension()
         .map(|s| format!(".{}", s.to_string_lossy()))
         .unwrap_or_default();
-    let mut n = 1;
+    let mut counter = 1u32;
+    if let Some(open) = stem.rfind('(') {
+        if stem.ends_with(')') {
+            let digits = &stem[open + 1..stem.len() - 1];
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(n) = digits.parse::<u32>() {
+                    stem.truncate(open);
+                    counter = n + 1;
+                }
+            }
+        }
+    }
     loop {
-        candidate = dir.join(format!("{} copy{}{}", stem, if n == 1 { String::new() } else { format!(" {}", n) }, ext));
+        candidate = dir.join(format!("{stem}({counter}){ext}"));
         if !candidate.exists() {
             return candidate;
         }
-        n += 1;
+        counter += 1;
     }
 }
 
@@ -562,6 +576,21 @@ mod tests {
             modified: Some(UNIX_EPOCH + Duration::from_secs(1_000_000 - age)),
             mode: 0o644,
         }
+    }
+
+    #[test]
+    fn duplicate_names_follow_superfile_style() {
+        let dir = std::env::temp_dir().join(format!("spf-uniq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unique_dest(&dir, "file.txt"), dir.join("file.txt"));
+        std::fs::write(dir.join("file.txt"), b"x").unwrap();
+        assert_eq!(unique_dest(&dir, "file.txt"), dir.join("file(1).txt"));
+        std::fs::write(dir.join("file(1).txt"), b"x").unwrap();
+        assert_eq!(unique_dest(&dir, "file.txt"), dir.join("file(2).txt"));
+        std::fs::write(dir.join("team(3).txt"), b"x").unwrap();
+        assert_eq!(unique_dest(&dir, "team(3).txt"), dir.join("team(4).txt"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

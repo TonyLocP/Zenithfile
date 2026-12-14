@@ -463,11 +463,6 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
         .title(panel_title(app, area.width, idx));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let footer_h = if app.cfg.show_panel_footer_info && inner.height > 3 {
-        1
-    } else {
-        0
-    };
     let filter_bar = {
         let text = if active && app.vim.mode == crate::vim::Mode::Filter {
             app.vim.input.as_str()
@@ -483,7 +478,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
     };
     let bar_h = usize::from(filter_bar.is_some());
     let columns = panel_columns(app, inner.width);
-    let list_h = (inner.height as usize).saturating_sub(footer_h + bar_h);
+    let list_h = (inner.height as usize).saturating_sub(bar_h);
     let header_h = if columns.is_empty() || list_h == 0 { 0 } else { 1 };
     let entries_h = list_h.saturating_sub(header_h);
 
@@ -646,71 +641,64 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
         );
     }
 
-    if footer_h == 1 && inner.height > 0 {
-        let footer_area = Rect {
-            x: inner.x,
-            y: inner.y + list_h as u16,
-            width: inner.width,
-            height: 1,
+    // Superfile renders sort/mode/cursor information inside the bottom border.
+    if area.height >= 3 {
+        let mode = if app.vim.mode == crate::vim::Mode::Visual {
+            ("\u{f0c8}", "Visual".to_string())
+        } else if !panel.selected.is_empty() {
+            ("\u{f01bd}", format!("Select ({})", panel.selected.len()))
+        } else {
+            ("\u{f0208}", "Browser".to_string())
         };
-        draw_panel_footer(frame, panel, pal, footer_area, app.cfg.file_size_use_si);
-    }
-}
-
-fn draw_panel_footer(
-    frame: &mut Frame,
-    panel: &crate::app::Panel,
-    pal: crate::config::Palette,
-    area: Rect,
-    si: bool,
-) {
-    if area.width == 0 {
-        return;
-    }
-    let len = panel.entries.len();
-    let mut left = String::new();
-    if let Some(entry) = panel.current() {
-        left.push(' ');
-        left.push_str(&entry.name);
-        if !entry.is_dir {
-            left.push_str("  ");
-            left.push_str(&fs::human_size_with(entry.size, si));
+        let len = panel.entries.len();
+        let cursor = format!(
+            "{}/{}",
+            if len == 0 { 0 } else { panel.cursor + 1 },
+            len
+        );
+        let info = if app.cfg.show_panel_footer_info {
+            let sort = match panel.sort {
+                fs::SortKey::Name => "Name",
+                fs::SortKey::Size => "Size",
+                fs::SortKey::Time => "Date",
+                fs::SortKey::Ext => "Type",
+                fs::SortKey::Natural => "Natural",
+            };
+            let arrow = if panel.reverse {
+                if app.cfg.nerdfont { "\u{f0dd}" } else { "v" }
+            } else if app.cfg.nerdfont {
+                "\u{f0de}"
+            } else {
+                "^"
+            };
+            if app.cfg.nerdfont {
+                format!(" {arrow} {sort}  {} {}  {cursor} ", mode.0, mode.1)
+            } else {
+                format!(" {arrow} {sort}  {}  {cursor} ", mode.1)
+            }
+        } else {
+            format!(" {cursor} ")
+        };
+        let max_w = area.width.saturating_sub(2) as usize;
+        let info = truncate_end(&info, max_w);
+        let width = str_width(&info) as u16;
+        if width > 0 {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    info,
+                    Style::default().fg(pal.footer_fg).bg(pal.panel_bg),
+                )))
+                .alignment(Alignment::Right)
+                .style(Style::default().bg(pal.panel_bg)),
+                Rect {
+                    x: area.x + 1,
+                    y: area.y + area.height - 1,
+                    width: area.width.saturating_sub(2),
+                    height: 1,
+                },
+            );
         }
-        if let Some(m) = entry.modified {
-            left.push_str("  ");
-            left.push_str(&fs::format_system_time(m));
-        }
-        left.push_str("  ");
-        left.push_str(&fs::mode_string(entry.mode));
     }
-    let right = if panel.selected.is_empty() {
-        format!("{}/{} ", if len == 0 { 0 } else { panel.cursor + 1 }, len)
-    } else {
-        format!("{} selected  {}/{} ", panel.selected.len(), panel.cursor + 1, len)
-    };
-    let right_w = str_width(&right);
-    let left_budget = area.width.saturating_sub(right_w as u16 + 1) as usize;
-    let left = truncate_end(&left, left_budget);
-    let style = Style::default().fg(pal.footer_fg).bg(pal.panel_bg);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(left, style))).style(style),
-        Rect {
-            height: 1,
-            ..area
-        },
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            right,
-            Style::default().fg(pal.sidebar_title).bg(pal.panel_bg),
-        )))
-        .alignment(Alignment::Right)
-        .style(Style::default().bg(pal.panel_bg)),
-        Rect {
-            height: 1,
-            ..area
-        },
-    );
 }
 
 fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {

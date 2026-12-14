@@ -107,59 +107,70 @@ impl Sidebar {
             ("\u{f03e2}", "Templates", "Templates"),
             ("\u{f0ac}", "PublicShare", "Public"),
         ];
-        let section_on = |name: &str| {
-            sections.is_empty() || sections.iter().any(|s| s.eq_ignore_ascii_case(name))
-        };
-        if section_on("home") {
-            for (icon, label, sub) in pinned {
-                let p = if sub.is_empty() { home.clone() } else { home.join(sub) };
-                if p.exists() {
-                    rows.push(SidebarRow::Item {
-                        icon,
-                        label: (*label).to_string(),
-                        path: p,
-                    });
-                }
-            }
-            let trash = config::trash_dir();
-            if trash.exists() {
-                rows.push(SidebarRow::Item {
-                    icon: "\u{f1f8}",
-                    label: "Trash".to_string(),
-                    path: trash,
+        let mut home_rows = Vec::new();
+        for (icon, label, sub) in pinned {
+            let p = if sub.is_empty() { home.clone() } else { home.join(sub) };
+            if p.exists() {
+                home_rows.push(SidebarRow::Item {
+                    icon,
+                    label: (*label).to_string(),
+                    path: p,
                 });
             }
         }
-        if section_on("pinned") {
-            let pins = config::load_pinned_dirs();
-            if !pins.is_empty() {
-                rows.push(SidebarRow::Header {
-                    icon: "\u{f097}",
-                    title: "Pinned".to_string(),
+        let trash = config::trash_dir();
+        if trash.exists() {
+            home_rows.push(SidebarRow::Item {
+                icon: "\u{f1f8}",
+                label: "Trash".to_string(),
+                path: trash,
+            });
+        }
+
+        let mut pinned_rows = Vec::new();
+        let pins = config::load_pinned_dirs();
+        if !pins.is_empty() {
+            pinned_rows.push(SidebarRow::Header {
+                icon: "\u{f097}",
+                title: "Pinned".to_string(),
+            });
+            for dir in pins {
+                pinned_rows.push(SidebarRow::Item {
+                    icon: "\u{f08d}",
+                    label: dir.display_name(),
+                    path: dir.path,
                 });
-                for dir in pins {
-                    rows.push(SidebarRow::Item {
-                        icon: "\u{f08d}",
-                        label: dir.display_name(),
-                        path: dir.path,
-                    });
-                }
             }
         }
-        if section_on("disks") {
-            let disks = disk_rows();
-            if !disks.is_empty() {
-                rows.push(SidebarRow::Header {
+
+        let mut disk_section = Vec::new();
+        let disks = disk_rows();
+        if !disks.is_empty() {
+            disk_section.push(SidebarRow::Header {
+                icon: "\u{f11f0}",
+                title: "Disks".to_string(),
+            });
+            for (label, path) in disks {
+                disk_section.push(SidebarRow::Item {
                     icon: "\u{f11f0}",
-                    title: "Disks".to_string(),
+                    label,
+                    path,
                 });
-                for (label, path) in disks {
-                    rows.push(SidebarRow::Item {
-                        icon: "\u{f11f0}",
-                        label,
-                        path,
-                    });
-                }
+            }
+        }
+
+        let defaults = ["home", "pinned", "disks"];
+        let order: Vec<&str> = if sections.is_empty() {
+            defaults.to_vec()
+        } else {
+            sections.iter().map(String::as_str).collect()
+        };
+        for section in order {
+            match section.to_ascii_lowercase().as_str() {
+                "home" => rows.append(&mut home_rows),
+                "pinned" => rows.append(&mut pinned_rows),
+                "disks" => rows.append(&mut disk_section),
+                _ => {}
             }
         }
         let cursor = rows

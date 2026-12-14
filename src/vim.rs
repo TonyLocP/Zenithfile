@@ -831,6 +831,7 @@ impl Vim {
                         Mode::Rename => Action::RenameCancel,
                         Mode::Create => Action::CreateCancel,
                         Mode::Shell => Action::ShellCancel,
+                        Mode::Filter => Action::FilterCancel,
                         _ => Action::Nop,
                     };
                 }
