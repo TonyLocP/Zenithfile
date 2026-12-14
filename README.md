@@ -7,6 +7,7 @@ A vim-flavoured TUI file manager for Linux, inspired by
 - Reads existing `~/.config/superfile/config.toml` and themes
 - Vim motions, counts, visual mode, operators, registers, marks, search and
   a `:` command line
+- Background copy/move with a progress bar; `u` still undoes a finished paste
 - `z` zoxide navigation and `s` fd file finder modals
 - Image previews rendered with [chafa](https://hpjansson.org/chafa/) when it is
   installed (optional; text previews work without it)

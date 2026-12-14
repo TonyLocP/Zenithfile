@@ -222,9 +222,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
 
-    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(area);
+    let jobs_h = app.jobs.len().min(4) as u16;
+    let chunks = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(jobs_h),
+        Constraint::Length(1),
+    ])
+    .split(area);
     let body = chunks[0];
-    let status = chunks[1];
+    let jobs = chunks[1];
+    let status = chunks[2];
 
     let mut content_area = body;
     if app.cfg.sidebar_width > 0 && body.width >= 64 {
@@ -252,6 +259,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     draw_status(frame, app, status);
+    if jobs_h > 0 {
+        draw_jobs(frame, app, jobs);
+    }
 
     if app.modal.is_some() {
         draw_modal(frame, app, area);
@@ -768,6 +778,43 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(
         Paragraph::new(lines).style(Style::default().bg(pal.sidebar_bg)),
         inner,
+    );
+}
+
+fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let pal = app.palette;
+    let bar_w = (area.width as usize / 6).clamp(8, 24);
+    let mut lines = Vec::new();
+    for job in app.jobs.iter().take(area.height as usize) {
+        let frac = if job.total == 0 {
+            0.0
+        } else {
+            job.done as f64 / job.total as f64
+        };
+        let filled = ((frac * bar_w as f64).round() as usize).min(bar_w);
+        let bar = format!(
+            "{}{}",
+            "\u{2588}".repeat(filled),
+            "\u{2591}".repeat(bar_w - filled)
+        );
+        let prefix = format!(" {} ", job.label);
+        let counter = format!(" {}/{} ", job.done, job.total);
+        let used = str_width(&prefix) + bar_w + str_width(&counter);
+        let path_budget = (area.width as usize).saturating_sub(used + 1);
+        let path = truncate_start(&job.path, path_budget);
+        lines.push(Line::from(vec![
+            Span::styled(prefix, Style::default().fg(pal.top_path)),
+            Span::styled(bar, Style::default().fg(pal.correct)),
+            Span::styled(counter, Style::default().fg(pal.footer_fg)),
+            Span::styled(path, Style::default().fg(pal.footer_fg)),
+        ]));
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(pal.footer_bg).fg(pal.footer_fg)),
+        area,
     );
 }
 

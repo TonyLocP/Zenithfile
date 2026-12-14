@@ -8,6 +8,7 @@ use ratatui::symbols::border::Set as BorderSet;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub struct Panel {
@@ -303,6 +304,34 @@ pub struct Message {
     pub until: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    Copy,
+    Move,
+}
+
+pub struct Job {
+    pub id: u64,
+    pub label: String,
+    pub done: usize,
+    pub total: usize,
+    pub path: String,
+}
+
+enum JobEvent {
+    Progress {
+        id: u64,
+        done: usize,
+        total: usize,
+        path: String,
+    },
+    Done {
+        id: u64,
+        kind: JobKind,
+        result: Result<Vec<(PathBuf, PathBuf)>, String>,
+    },
+}
+
 pub struct App {
     pub cfg: Config,
     pub palette: Palette,
@@ -331,6 +360,10 @@ pub struct App {
     last_change: Option<Action>,
     pub pending_launch: Option<ExternalLaunch>,
     pub message: Option<Message>,
+    pub jobs: Vec<Job>,
+    job_tx: mpsc::Sender<JobEvent>,
+    job_rx: mpsc::Receiver<JobEvent>,
+    next_job_id: u64,
     pub search_query: Option<String>,
     pub search_origin: Option<usize>,
     pub visual_anchor: Option<usize>,
@@ -412,6 +445,7 @@ impl App {
         panel.case_sensitive = cfg.case_sensitive_sort;
         panel.reload(show_hidden, select.as_deref());
         let panels = vec![panel];
+        let (job_tx, job_rx) = mpsc::channel();
         let mut app = Self {
             preview_open: cfg.default_open_file_preview,
             cfg,
@@ -440,6 +474,10 @@ impl App {
             last_change: None,
             pending_launch: None,
             message: None,
+            jobs: Vec::new(),
+            job_tx,
+            job_rx,
+            next_job_id: 1,
             search_query: None,
             search_origin: None,
             visual_anchor: None,
@@ -487,10 +525,115 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        self.poll_jobs();
         if let Some(modal) = self.modal.as_mut() {
             modal.tick();
         }
         self.render_image_preview();
+    }
+
+    fn poll_jobs(&mut self) {
+        let mut events = Vec::new();
+        while let Ok(event) = self.job_rx.try_recv() {
+            events.push(event);
+        }
+        for event in events {
+            match event {
+                JobEvent::Progress {
+                    id,
+                    done,
+                    total,
+                    path,
+                } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+                        job.done = done;
+                        job.total = total;
+                        job.path = path;
+                    }
+                }
+                JobEvent::Done { id, kind, result } => {
+                    self.jobs.retain(|job| job.id != id);
+                    match result {
+                        Ok(pairs) if !pairs.is_empty() => {
+                            let count = pairs.len();
+                            let op = if kind == JobKind::Copy {
+                                UndoOp::Copy(pairs)
+                            } else {
+                                UndoOp::Move(pairs)
+                            };
+                            self.push_undo(op);
+                            self.reload_panel(None);
+                            let verb = if kind == JobKind::Copy { "copied" } else { "moved" };
+                            self.info(format!("{verb} {count} item(s)"));
+                        }
+                        Ok(_) => self.error("nothing to copy or move"),
+                        Err(err) => self.error(format!("operation failed: {err}")),
+                    }
+                }
+            }
+        }
+    }
+
+    fn start_transfer(&mut self, paths: Vec<PathBuf>, cwd: PathBuf, cut: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        let kind = if cut { JobKind::Move } else { JobKind::Copy };
+        let id = self.next_job_id;
+        self.next_job_id += 1;
+        self.jobs.push(Job {
+            id,
+            label: if cut { "move".to_string() } else { "copy".to_string() },
+            done: 0,
+            total: paths.len(),
+            path: String::new(),
+        });
+        let tx = self.job_tx.clone();
+        std::thread::spawn(move || {
+            let total = paths.len();
+            let mut pairs = Vec::new();
+            for (i, src) in paths.iter().enumerate() {
+                if !src.exists() {
+                    continue;
+                }
+                let name = src
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "unnamed".to_string());
+                let dest = fs::unique_dest(&cwd, &name);
+                let _ = tx.send(JobEvent::Progress {
+                    id,
+                    done: i,
+                    total,
+                    path: name.clone(),
+                });
+                let result = if cut {
+                    fs::move_path(src, &dest)
+                } else {
+                    fs::copy_to(src, &dest)
+                };
+                if let Err(err) = result {
+                    let _ = tx.send(JobEvent::Done {
+                        id,
+                        kind,
+                        result: Err(err.to_string()),
+                    });
+                    return;
+                }
+                pairs.push((src.clone(), dest));
+                let _ = tx.send(JobEvent::Progress {
+                    id,
+                    done: i + 1,
+                    total,
+                    path: name,
+                });
+            }
+            let _ = tx.send(JobEvent::Done {
+                id,
+                kind,
+                result: Ok(pairs),
+            });
+        });
     }
 
     fn render_image_preview(&mut self) {
@@ -1132,29 +1275,7 @@ impl App {
             });
             return;
         }
-        if reg.cut {
-            match fs::move_paths(&paths, &cwd) {
-                Ok(moved) if !moved.is_empty() => {
-                    let n = moved.len();
-                    self.push_undo(UndoOp::Move(moved));
-                    self.reload_panel(None);
-                    self.info(format!("moved {} item(s)", n));
-                }
-                Ok(_) => self.error("nothing to move"),
-                Err(e) => self.error(format!("move failed: {e}")),
-            }
-        } else {
-            match fs::copy_paths(&paths, &cwd) {
-                Ok(created) if !created.is_empty() => {
-                    let n = created.len();
-                    self.push_undo(UndoOp::Copy(created));
-                    self.reload_panel(None);
-                    self.info(format!("copied {} item(s)", n));
-                }
-                Ok(_) => self.error("nothing to copy"),
-                Err(e) => self.error(format!("copy failed: {e}")),
-            }
-        }
+        self.start_transfer(paths, cwd, reg.cut);
     }
 
     fn push_undo(&mut self, op: UndoOp) {
