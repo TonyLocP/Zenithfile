@@ -43,7 +43,7 @@ Superfile. Supported keys:
 - `nerdfont`, `show_select_icons`, `transparent_background`
 - `enable_file_preview_border`, `file_preview_width`, `code_previewer`
 - `sidebar_width`, `sidebar_sections`, all `border_*` keys
-- `metadata`, `enable_md5_checksum`, `zoxide_support`, `find_file_support`
+- `metadata` (adds exiftool fields when installed), `enable_md5_checksum`, `zoxide_support`, `find_file_support`
 - `cd_on_quit`, `show_panel_footer_info`
 
 Theme files also support Superfile's modal/help keys: `help_menu_hotkey`,
@@ -68,6 +68,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | counts, `gg`, `G` | jump around |
 | `ctrl+d/u`, `ctrl+f/b` | half-page / full-page |
 | `ctrl+o`, `ctrl+i` | jump back / forward through directory history |
+| `H`, `L` | viewport top / bottom; if `hotkeys.toml` binds them to `history_back`/`history_forward`, those win |
 | `J`, `K` | scroll the preview down / up |
 | `f` | toggle the preview panel |
 | `F` | toggle the panel footer |

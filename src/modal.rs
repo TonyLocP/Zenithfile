@@ -29,7 +29,7 @@ pub const SORT_OPTIONS: &[&str] = &["name", "size", "time", "extension", "natura
 pub const HELP: &[(&str, &str)] = &[
     ("h j k l", "parent, down, up, enter"),
     ("gg / G", "top / bottom"),
-    ("H M L", "top, middle, bottom of the view"),
+    ("H M L", "viewport top/middle/bottom; H/L may be history via hotkeys"),
     ("ctrl+d/u, ctrl+f/b", "half page / full page"),
     ("ctrl+o, ctrl+i", "directory history back / forward"),
     ("gh gc gd gt gr", "home, config, Downloads, /tmp, root"),

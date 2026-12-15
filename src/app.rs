@@ -936,29 +936,32 @@ impl App {
         let mut action = self.vim.handle(key);
         let in_search = self.vim.mode == Mode::Search;
         let in_filter = self.vim.mode == Mode::Filter;
-        if action == Action::Nop
-            && matches!(self.vim.mode, Mode::Normal | Mode::Visual)
+        if matches!(self.vim.mode, Mode::Normal | Mode::Visual)
             && !self.vim.pending()
             && !self.focus_sidebar
         {
             if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
-                match custom {
-                    Action::CommandStart => self.vim.start_input(Mode::Command, String::new()),
-                    Action::ShellStart => self.vim.start_input(Mode::Shell, String::new()),
-                    Action::CreateStart => self.vim.start_input(Mode::Create, String::new()),
-                    Action::SearchStart => self.vim.start_input(Mode::Search, String::new()),
-                    Action::VisualStart => {
-                        if self.vim.mode == Mode::Visual {
-                            self.vim.mode = Mode::Normal;
-                            self.visual_anchor = None;
-                        } else {
-                            self.vim.mode = Mode::Visual;
-                            self.visual_anchor = Some(self.panel().cursor);
+                let override_builtin =
+                    hotkey_override(&action, &custom, self.vim.mode == Mode::Visual);
+                if override_builtin {
+                    match custom {
+                        Action::CommandStart => self.vim.start_input(Mode::Command, String::new()),
+                        Action::ShellStart => self.vim.start_input(Mode::Shell, String::new()),
+                        Action::CreateStart => self.vim.start_input(Mode::Create, String::new()),
+                        Action::SearchStart => self.vim.start_input(Mode::Search, String::new()),
+                        Action::VisualStart => {
+                            if self.vim.mode == Mode::Visual {
+                                self.vim.mode = Mode::Normal;
+                                self.visual_anchor = None;
+                            } else {
+                                self.vim.mode = Mode::Visual;
+                                self.visual_anchor = Some(self.panel().cursor);
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
+                    action = custom;
                 }
-                action = custom;
             }
         }
         if action == Action::Repeat {
@@ -3083,5 +3086,60 @@ fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     f.by_ref().take(limit).read_to_end(&mut buf).ok()?;
     Some(buf)
+}
+
+/// Custom hotkeys are additive, but a few Superfile defaults in `hotkeys.toml`
+/// are more useful than the colliding vim built-in. Let those specific bindings
+/// win while leaving every other built-in untouched.
+fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
+    match (action, custom) {
+        (Action::Nop, _) => true,
+        (Action::Move(Motion::Top, _), Action::HistoryBack) => true,
+        (Action::Move(Motion::Bottom, _), Action::HistoryForward) => true,
+        // In visual mode, select-mode movement is more useful than preview scroll.
+        (Action::PreviewScroll(d), Action::SelectExtend(_)) if *d != 0 && visual => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkeys_override_only_expected_builtins() {
+        assert!(hotkey_override(&Action::Nop, &Action::Quit, false));
+        assert!(hotkey_override(
+            &Action::Move(Motion::Top, 1),
+            &Action::HistoryBack,
+            false
+        ));
+        assert!(hotkey_override(
+            &Action::Move(Motion::Bottom, 1),
+            &Action::HistoryForward,
+            false
+        ));
+        assert!(hotkey_override(
+            &Action::PreviewScroll(1),
+            &Action::SelectExtend(true),
+            true
+        ));
+
+        assert!(!hotkey_override(
+            &Action::Move(Motion::Top, 1),
+            &Action::GotoHome,
+            false
+        ));
+        assert!(!hotkey_override(
+            &Action::PreviewScroll(1),
+            &Action::SelectExtend(true),
+            false
+        ));
+        assert!(!hotkey_override(
+            &Action::Enter,
+            &Action::SelectExtend(true),
+            true
+        ));
+    }
 }
 
