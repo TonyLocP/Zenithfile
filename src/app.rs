@@ -9,7 +9,7 @@ use ratatui::symbols::border::Set as BorderSet;
 use ratatui::text::{Line, Span};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -439,8 +439,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(mut paths: Vec<PathBuf>) -> Self {
-        let loaded = config::load();
+    pub fn new(mut paths: Vec<PathBuf>, loaded: config::LoadedConfig) -> Self {
         let mut palette = Palette::from_theme(&loaded.theme);
         let border = loaded.config.border_set();
         let fallback = std::env::current_dir().unwrap_or_else(|_| config::home_dir());
@@ -458,7 +457,7 @@ impl App {
         let start = if paths.is_empty() {
             None
         } else {
-            Some(paths.remove(0))
+            Some(resolve_initial_path(paths.remove(0), &loaded.config))
         };
         let (mut cwd, select) = match start {
             Some(path) if path.is_file() => {
@@ -528,6 +527,10 @@ impl App {
                 }
             }
         }
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .map(|path| resolve_initial_path(path, &cfg))
+            .collect();
         let panels = vec![panel];
         let (job_tx, job_rx) = mpsc::channel();
         let mut app = Self {
@@ -2369,7 +2372,7 @@ impl App {
         }
         if editor.trim().is_empty() {
             editor = if dir {
-                "xdg-open".to_string()
+                "vi".to_string()
             } else {
                 "nano".to_string()
             };
@@ -3007,6 +3010,41 @@ fn bright_color(n: u16) -> Color {
         6 => Color::LightCyan,
         _ => Color::White,
     }
+}
+
+/// Resolve a startup path the way Superfile does: use it when it exists,
+/// otherwise ask zoxide when enabled, and fall back to the home directory.
+fn resolve_initial_path(path: PathBuf, cfg: &Config) -> PathBuf {
+    if path.exists() {
+        return path;
+    }
+    if cfg.zoxide_support {
+        if let Some(found) = zoxide_query(&path) {
+            return found;
+        }
+    }
+    config::home_dir()
+}
+
+fn zoxide_query(query: &Path) -> Option<PathBuf> {
+    let output = Command::new("zoxide")
+        .arg("query")
+        .arg(query)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let first = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    if first.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(first);
+    path.is_dir().then_some(path)
 }
 
 fn command_exists(name: &str) -> bool {

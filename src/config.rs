@@ -651,6 +651,102 @@ pub struct LoadedConfig {
     pub theme: Theme,
 }
 
+/// Keys upstream Superfile expects in `config.toml`. Missing keys are reported
+/// unless `ignore_missing_fields` is set, matching Superfile's config loader.
+const CONFIG_KEYS: &[&str] = &[
+    "theme",
+    "editor",
+    "dir_editor",
+    "auto_check_update",
+    "cd_on_quit",
+    "default_open_file_preview",
+    "show_image_preview",
+    "show_panel_footer_info",
+    "default_directory",
+    "file_size_use_si",
+    "default_sort_type",
+    "sort_order_reversed",
+    "case_sensitive_sort",
+    "shell_close_on_success",
+    "debug",
+    "ignore_missing_fields",
+    "page_scroll_size",
+    "file_panel_extra_columns",
+    "file_panel_name_percent",
+    "nerdfont",
+    "show_select_icons",
+    "transparent_background",
+    "file_preview_width",
+    "enable_file_preview_border",
+    "code_previewer",
+    "sidebar_width",
+    "sidebar_sections",
+    "metadata",
+    "enable_md5_checksum",
+    "zoxide_support",
+    "border_top",
+    "border_bottom",
+    "border_left",
+    "border_right",
+    "border_top_left",
+    "border_top_right",
+    "border_bottom_left",
+    "border_bottom_right",
+    "border_middle_left",
+    "border_middle_right",
+];
+
+impl Config {
+    /// Reject invalid values before the TUI starts, like Superfile's
+    /// `ValidateConfig`. This keeps a bad shared config from silently changing
+    /// the layout or sort order.
+    pub fn validate(&self) -> Result<(), String> {
+        let invalid = |key: &str, message: &str| {
+            Err(format!("invalid config field {key:?}: {message}"))
+        };
+        if self.file_preview_width != 0 && !(2..=10).contains(&self.file_preview_width) {
+            return invalid(
+                "file_preview_width",
+                "must be 0 or between 2 and 10",
+            );
+        }
+        if self.sidebar_width != 0 && !(5..=20).contains(&self.sidebar_width) {
+            return invalid("sidebar_width", "must be 0 or between 5 and 20");
+        }
+        if self.default_sort_type > 4 {
+            return invalid("default_sort_type", "must be between 0 and 4");
+        }
+        if !(25..=100).contains(&self.file_panel_name_percent) {
+            return invalid("file_panel_name_percent", "must be between 25 and 100");
+        }
+        for section in &self.sidebar_sections {
+            if !matches!(section.as_str(), "home" | "pinned" | "disks") {
+                return invalid(
+                    "sidebar_sections",
+                    "allowed values are home, pinned and disks",
+                );
+            }
+        }
+        for (key, value) in [
+            ("border_top", &self.border_top),
+            ("border_bottom", &self.border_bottom),
+            ("border_left", &self.border_left),
+            ("border_right", &self.border_right),
+            ("border_top_left", &self.border_top_left),
+            ("border_top_right", &self.border_top_right),
+            ("border_bottom_left", &self.border_bottom_left),
+            ("border_bottom_right", &self.border_bottom_right),
+            ("border_middle_left", &self.border_middle_left),
+            ("border_middle_right", &self.border_middle_right),
+        ] {
+            if value.chars().count() != 1 {
+                return invalid(key, "border character must be exactly one cell wide");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Minimal TOML reader for the flat `key = value` shape superfile uses.
 /// Supports comments, double-quoted strings with escapes, and single-quoted
 /// literal strings. Tables/arrays/inline values are ignored because no
@@ -791,13 +887,14 @@ pub fn load_hotkeys() -> HashMap<String, Vec<String>> {
     out
 }
 
-pub fn load() -> LoadedConfig {
+pub fn load() -> Result<LoadedConfig, String> {
     let dir = config_dir();
     let config_path = std::env::var_os("SPF_CONFIG_FILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("config.toml"));
     let config_src = std::fs::read_to_string(config_path).unwrap_or_default();
-    let mut map = parse_simple(&config_src);
+    let file_map = parse_simple(&config_src);
+    let mut map = file_map.clone();
     if let Ok(overrides) = std::env::var("SPF_CONFIG_OVERRIDES") {
         for item in overrides.lines() {
             let Some((key, value)) = item.split_once('=') else {
@@ -815,6 +912,21 @@ pub fn load() -> LoadedConfig {
     }
     let mut config = Config::from_map(&map);
     config.open_with = parse_open_with(&config_src);
+    if !config.ignore_missing_fields {
+        let missing: Vec<&str> = CONFIG_KEYS
+            .iter()
+            .copied()
+            .filter(|key| !file_map.contains_key(*key))
+            .collect();
+        if !missing.is_empty() {
+            eprintln!(
+                "spf-rs: config.toml is missing {} field(s): {} (set ignore_missing_fields = true to silence)",
+                missing.len(),
+                missing.join(", ")
+            );
+        }
+    }
+    config.validate()?;
 
     let theme_name = if config.theme.trim().is_empty() {
         "rose-pine"
@@ -826,7 +938,78 @@ pub fn load() -> LoadedConfig {
             .unwrap_or_default();
     let theme = Theme::from_map(&parse_simple(&theme_src));
 
-    LoadedConfig { config, theme }
+    Ok(LoadedConfig { config, theme })
+}
+
+/// Superfile checks GitHub once a day when `auto_check_update` is enabled.
+/// `spf-rs` reports newer *Superfile* releases (the behavior it models), using
+/// its own cache file so the installed Go Superfile's footprint is untouched.
+pub fn check_for_updates(config: &Config) {
+    if !config.auto_check_update || std::env::var_os("SPF_NO_UPDATE_CHECK").is_some() {
+        return;
+    }
+    const BASELINE: &str = "1.6.1";
+    const CHECK_URL: &str =
+        "https://api.github.com/repos/yorukot/superfile/releases/latest";
+    const ONE_DAY: u64 = 24 * 60 * 60;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache = data_dir().join("spf-rs-lastCheckVersion");
+    if let Ok(previous) = std::fs::read_to_string(&cache) {
+        if let Ok(previous) = previous.trim().parse::<u64>() {
+            if now.saturating_sub(previous) < ONE_DAY {
+                return;
+            }
+        }
+    }
+    if let Some(parent) = cache.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&cache, now.to_string());
+
+    let Ok(output) = std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "5", CHECK_URL])
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let body = String::from_utf8_lossy(&output.stdout);
+    let Some(tag) = json_string_field(&body, "tag_name") else {
+        return;
+    };
+    if semver_parts(&tag) > semver_parts(BASELINE) {
+        println!("A new Superfile version {tag} is available.");
+        println!("spf-rs currently models Superfile {BASELINE}.");
+        println!("See https://github.com/yorukot/superfile/releases/latest");
+    }
+}
+
+fn json_string_field(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = text.find(&needle)? + needle.len();
+    let colon = text.get(start..)?.find(':')? + start + 1;
+    let quote = text.get(colon..)?.find('"')? + colon + 1;
+    let rest = text.get(quote..)?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn semver_parts(version: &str) -> (u64, u64, u64) {
+    let cleaned = version.trim().trim_start_matches(|c: char| !c.is_ascii_digit());
+    let mut parts = cleaned.split('.');
+    let mut next = || {
+        parts
+            .next()
+            .and_then(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok())
+            .unwrap_or(0)
+    };
+    (next(), next(), next())
 }
 
 #[cfg(test)]
@@ -861,6 +1044,38 @@ quoted = "a # b"
         assert_eq!(name, "Bee");
         let (escaped, _) = json_field(r#"{"Name":"a\"b"}"#, "Name").unwrap();
         assert_eq!(escaped, "a\"b");
+    }
+
+    #[test]
+    fn validates_superfile_config_bounds() {
+        let c = Config::default();
+        assert!(c.validate().is_ok());
+        assert!(Config {
+            file_preview_width: 1,
+            ..Config::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            sidebar_width: 4,
+            ..Config::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            border_top: "──".into(),
+            ..Config::default()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn compares_semver_tags() {
+        assert!(semver_parts("v1.7.0") > semver_parts("1.6.1"));
+        assert!(semver_parts("v1.6.1") == semver_parts("1.6.1"));
+        assert!(semver_parts("v1.6.0") < semver_parts("1.6.1"));
+        assert_eq!(json_string_field(r#"{"tag_name":"v2.0.0"}"#, "tag_name").as_deref(), Some("v2.0.0"));
     }
 
     #[test]

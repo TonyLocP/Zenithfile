@@ -267,16 +267,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     if app.preview_open && content_area.width >= 40 {
-        let ratio = if (2..=9).contains(&app.cfg.file_preview_width) {
-            app.cfg.file_preview_width.max(2)
+        let cols = if app.cfg.file_preview_width == 0 {
+            // Superfile: 0 means the preview is as wide as the file panel.
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .split(content_area)
         } else {
-            2
+            let ratio = app.cfg.file_preview_width.clamp(2, 10);
+            let preview_w = (content_area.width / ratio)
+                .max(15)
+                .min(content_area.width.saturating_sub(20));
+            Layout::horizontal([Constraint::Min(20), Constraint::Length(preview_w)])
+                .split(content_area)
         };
-        let preview_w = (content_area.width / ratio)
-            .max(15)
-            .min(content_area.width.saturating_sub(20));
-        let cols = Layout::horizontal([Constraint::Min(20), Constraint::Length(preview_w)])
-            .split(content_area);
         draw_panels(frame, app, cols[0]);
         draw_preview(frame, app, cols[1]);
     } else {

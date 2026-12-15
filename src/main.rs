@@ -138,11 +138,19 @@ fn parse_cli() -> Cli {
 
 fn main() -> io::Result<()> {
     let cli = parse_cli();
+    let loaded = match config::load() {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            eprintln!("spf-rs: {err}");
+            std::process::exit(1);
+        }
+    };
+    config::check_for_updates(&loaded.config);
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
     let enhanced = enable_keyboard_enhancement();
     install_panic_hook(enhanced);
-    let mut app = app::App::new(cli.paths);
+    let mut app = app::App::new(cli.paths, loaded);
     app.chooser_file = cli.chooser_file;
     app.print_last_dir = cli.print_last_dir;
     let result = run(&mut terminal, &mut app, enhanced);
