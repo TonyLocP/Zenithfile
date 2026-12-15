@@ -293,6 +293,13 @@ pub fn hotkey_action(name: &str) -> Option<Action> {
         "copy_path" => Action::CopyPath,
         "copy_present_working_directory" => Action::CopyCwd,
         "toggle_footer" => Action::ToggleFooter,
+        "parent_directory" => Action::Parent,
+        "file_panel_select_mode_items_select_down" => Action::SelectExtend(true),
+        "file_panel_select_mode_items_select_up" => Action::SelectExtend(false),
+        "file_panel_select_all_items" => Action::ToggleSelectAll,
+        "history_back" => Action::HistoryBack,
+        "history_forward" => Action::HistoryForward,
+        "cancel_typing" | "confirm_typing" => Action::Nop,
         _ => return None,
     })
 }

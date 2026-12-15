@@ -2500,12 +2500,16 @@ impl App {
         let name = parts.next().unwrap_or("");
         let rest = parts.collect::<Vec<_>>().join(" ");
         match name {
-            "q" | "quit" | "wq" => self.request_quit(false),
-            "q!" => self.finish_quit(false),
+            "q" | "quit" | "wq" | "qall" => self.request_quit(false),
+            "q!" | "quit!" => self.finish_quit(false),
             "!" | "sh" | "shell" => self.run_shell(&rest),
             "cd" => {
                 let target = self.resolve_arg(&rest);
-                if target.is_dir() {
+                if target.is_file() {
+                    let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| self.panel().cwd.clone());
+                    self.goto_path(parent, Some(&name));
+                } else if target.is_dir() {
                     self.goto_path(target, None);
                 } else {
                     self.error(format!("not a directory: {}", target.display()));
@@ -2519,8 +2523,13 @@ impl App {
                 let target = self.resolve_arg(&rest);
                 if target.is_dir() {
                     self.new_panel_at(target);
+                } else if target.is_file() {
+                    let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| self.panel().cwd.clone());
+                    self.new_panel_at(parent);
+                    self.reload_panel(Some(&name));
                 } else {
-                    self.error(format!("not a directory: {}", target.display()));
+                    self.error(format!("path not found: {}", target.display()));
                 }
             }
             "split" => self.new_panel(),
