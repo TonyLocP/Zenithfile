@@ -11,6 +11,7 @@ A vim-flavoured TUI file manager for Linux, inspired by
 - `z` zoxide navigation and `s` fd file finder modals
 - Image previews rendered with [chafa](https://hpjansson.org/chafa/) when it is
   installed (optional; text previews work without it)
+- Syntax-highlighted previews via `bat`/`batcat` when `code_previewer = "bat"`
 
 ## Build
 
@@ -23,10 +24,11 @@ Release builds are size-tuned (`opt-level = "z"`, fat LTO, `panic = "abort"`,
 symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
 
 Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
-(image previews), `bat` (when `code_previewer = "bat"`), `exiftool` (metadata),
+(image previews), `bat`/`batcat` (when `code_previewer = "bat"`), `exiftool` (metadata),
 `xdg-open` (Enter on a file). `e` and `E` use `editor` and `dir_editor` from
 `config.toml`, then `$EDITOR`, then `nano`/`xdg-open`; the terminal is suspended
-while the editor runs.
+while the editor runs. Quitting with background jobs running asks for
+confirmation.
 
 ## Configuration
 
@@ -43,6 +45,9 @@ Superfile. Supported keys:
 - `sidebar_width`, `sidebar_sections`, all `border_*` keys
 - `metadata`, `enable_md5_checksum`, `zoxide_support`, `find_file_support`
 - `cd_on_quit`, `show_panel_footer_info`
+
+Theme files also support Superfile's modal/help keys: `help_menu_hotkey`,
+`help_menu_title`, `modal_cancel_fg/bg`, and `modal_confirm_fg/bg`.
 
 ### Hotkeys
 
@@ -80,13 +85,20 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `/`, `n`, `N` | search |
 | `g/` | fuzzy-filter the panel (also `:filter <text>`); `Esc` clears it |
 | `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`) |
+| `>` | SPF prompt (runs `open`/`split`/`cd` as commands, anything else as a shell command) |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
 | `"a`–`"z` | select register |
 | `s`, `z` | fd finder, zoxide |
 | `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |
+| `Tab` / `shift+Tab` | next / previous panel |
+| `ctrl+n` / `ctrl+w` | new / close panel |
+| `ctrl+p` | focus the process bar (`j`/`k` browse, `Esc` return) |
+| mouse wheel | scroll the focused area (panels, sidebar, jobs, modals) |
+| `Shift+↑/↓` | extend selection up/down |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
+| `Q` | quit and print the current directory (`cd_on_quit`) |
 | `?` | help overlay (`/` fuzzy-search the entries, `q`/`Esc` close) |
 | `ctrl+n`, `ctrl+w` | split a new panel in the current directory, close panel |
 | `Tab`, `shift+Tab` | next / previous panel |

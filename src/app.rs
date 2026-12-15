@@ -2800,12 +2800,14 @@ impl App {
                 .unwrap_or_else(|| "unknown".to_string())
         );
 
-        if command_exists("bat") {
-            if let Some(lines) = bat_preview(&entry.path) {
-                self.preview = Preview {
-                    kind: PreviewKind::Text(lines),
-                };
-                return;
+        if self.cfg.code_previewer.trim().eq_ignore_ascii_case("bat") {
+            if let Some(cmd) = bat_command() {
+                if let Some(lines) = bat_preview(&cmd, &entry.path) {
+                    self.preview = Preview {
+                        kind: PreviewKind::Text(lines),
+                    };
+                    return;
+                }
             }
         }
 
@@ -2833,8 +2835,8 @@ impl App {
 
 /// `bat` output with ANSI colours, converted to ratatui lines. Background
 /// colours are deliberately dropped so `transparent_background` keeps working.
-fn bat_preview(path: &Path) -> Option<Vec<Line<'static>>> {
-    let out = std::process::Command::new("bat")
+fn bat_preview(cmd: &str, path: &Path) -> Option<Vec<Line<'static>>> {
+    let out = std::process::Command::new(cmd)
         .args([
             "--style=plain",
             "--color=always",
@@ -2853,6 +2855,15 @@ fn bat_preview(path: &Path) -> Option<Vec<Line<'static>>> {
             .map(|l| parse_ansi_line(&l.replace('\t', "    ")))
             .collect(),
     )
+}
+
+fn bat_command() -> Option<String> {
+    for name in ["bat", "batcat"] {
+        if command_exists(name) {
+            return Some(name.to_string());
+        }
+    }
+    None
 }
 
 fn parse_ansi_line(input: &str) -> Line<'static> {
