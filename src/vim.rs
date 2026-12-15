@@ -680,8 +680,20 @@ impl Vim {
             KeyCode::Char('P') => Action::PinDir,
             KeyCode::Char('F') => Action::ToggleFooter,
             KeyCode::Char('S') => Action::FocusSidebar,
-            KeyCode::Char('J') => Action::PreviewScroll(5 * n as i32),
-            KeyCode::Char('K') => Action::PreviewScroll(-(5 * n as i32)),
+            KeyCode::Char('J') => {
+                if self.mode == Mode::Visual {
+                    Action::Move(Motion::Down, n)
+                } else {
+                    Action::PreviewScroll(5 * n as i32)
+                }
+            }
+            KeyCode::Char('K') => {
+                if self.mode == Mode::Visual {
+                    Action::Move(Motion::Up, n)
+                } else {
+                    Action::PreviewScroll(-(5 * n as i32))
+                }
+            }
             KeyCode::Char('?') | KeyCode::Char('~') => Action::Help,
             KeyCode::Char('>') => {
                 self.start_input(Mode::Shell, String::new());

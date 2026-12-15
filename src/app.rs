@@ -948,8 +948,13 @@ impl App {
                     Action::CreateStart => self.vim.start_input(Mode::Create, String::new()),
                     Action::SearchStart => self.vim.start_input(Mode::Search, String::new()),
                     Action::VisualStart => {
-                        self.vim.mode = Mode::Visual;
-                        self.visual_anchor = Some(self.panel().cursor);
+                        if self.vim.mode == Mode::Visual {
+                            self.vim.mode = Mode::Normal;
+                            self.visual_anchor = None;
+                        } else {
+                            self.vim.mode = Mode::Visual;
+                            self.visual_anchor = Some(self.panel().cursor);
+                        }
                     }
                     _ => {}
                 }
@@ -2532,7 +2537,23 @@ impl App {
                     self.error(format!("path not found: {}", target.display()));
                 }
             }
-            "split" => self.new_panel(),
+            "split" => {
+                if rest.is_empty() {
+                    self.new_panel();
+                } else {
+                    let target = self.resolve_arg(&rest);
+                    if target.is_dir() {
+                        self.new_panel_at(target);
+                    } else if target.is_file() {
+                        let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                        let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| self.panel().cwd.clone());
+                        self.new_panel_at(parent);
+                        self.reload_panel(Some(&name));
+                    } else {
+                        self.error(format!("path not found: {}", target.display()));
+                    }
+                }
+            }
             "filter" => {
                 self.panel_mut().filter = rest.trim().to_string();
                 self.reload_panel(None);
