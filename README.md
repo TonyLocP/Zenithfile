@@ -32,8 +32,9 @@ the editor runs. Invalid config values are rejected at startup, missing fields
 are reported unless `ignore_missing_fields = true`, and missing startup paths
 fall back through zoxide (when enabled) then the home directory. With
 `auto_check_update = true`, newer Superfile releases are checked once a day
-using a separate `spf-rs-lastCheckVersion` cache. Quitting with background jobs
-running asks for confirmation.
+using a separate `spf-rs-lastCheckVersion` cache. With `debug = true`, keypresses
+are appended to `data_dir/spf-rs.log` (separate from Superfile's own log).
+Quitting with background jobs running asks for confirmation.
 
 ## Configuration
 
@@ -138,8 +139,8 @@ spf-rs path-list --lastdir-file  # the lastdir file used by cd-on-quit
 spf-rs --config-file FILE        # use another config.toml
 spf-rs --hotkey-file FILE        # use another hotkeys.toml
 spf-rs --with-config-override debug=true   # repeatable KEY=VALUE overrides
-spf-rs --fix-hotkeys             # accepted for parity (shared config files)
-spf-rs --fix-config-file         # accepted for parity (shared config files)
+spf-rs --fix-hotkeys             # append missing Superfile hotkeys
+spf-rs --fix-config-file         # append missing Superfile config fields
 ```
 
 `Q` writes `cd '<directory>'` to the state file, matching Superfile's

@@ -19,6 +19,8 @@ struct Cli {
     paths: Vec<std::path::PathBuf>,
     chooser_file: Option<std::path::PathBuf>,
     print_last_dir: bool,
+    fix_config: bool,
+    fix_hotkeys: bool,
 }
 
 fn print_paths() {
@@ -29,11 +31,66 @@ fn print_paths() {
     println!("{:<14} {}", "state dir:", config::state_dir().display());
 }
 
+fn print_debug_info() {
+    println!("spf-rs {}", env!("CARGO_PKG_VERSION"));
+    println!();
+    println!("System");
+    println!("{:<14} {}", "OS:", std::env::consts::OS);
+    println!("{:<14} {}", "Arch:", std::env::consts::ARCH);
+    println!();
+    println!("Configuration");
+    for (label, path) in [
+        ("Config File", config::config_file_path()),
+        ("Hotkeys File", config::hotkey_file_path()),
+        ("Theme Folder", config::config_dir().join("theme")),
+        ("Log File", config::debug_log_path()),
+        ("Data Dir", config::data_dir()),
+        ("State Dir", config::state_dir()),
+        ("Last Dir File", config::last_dir_file()),
+    ] {
+        let suffix = if path.exists() { "" } else { " (Not Found)" };
+        println!("{label:<14}: {}{}", path.display(), suffix);
+    }
+    println!();
+    println!("Environment");
+    for key in [
+        "TERM",
+        "TERM_PROGRAM",
+        "SHELL",
+        "EDITOR",
+        "VISUAL",
+        "XDG_SESSION_TYPE",
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+    ] {
+        println!(
+            "{:<14}: {}",
+            key,
+            std::env::var(key).unwrap_or_else(|_| "Not Set".to_string())
+        );
+    }
+    println!();
+    println!("Dependencies");
+    for name in [
+        "fd", "fzf", "zoxide", "chafa", "bat", "batcat", "exiftool", "xdg-open", "wl-copy",
+        "xclip", "xsel",
+    ] {
+        let status = match std::process::Command::new(name).arg("--version").output() {
+            Ok(out) if out.status.success() => "ok".to_string(),
+            Ok(out) => format!("exit {}", out.status),
+            Err(_) => "not found".to_string(),
+        };
+        println!("{name:<14}: {status}");
+    }
+}
+
 fn parse_cli() -> Cli {
     let mut out = Cli {
         paths: Vec::new(),
         chooser_file: None,
         print_last_dir: false,
+        fix_config: false,
+        fix_hotkeys: false,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -66,8 +123,8 @@ fn parse_cli() -> Cli {
                      -ld, --lastdir-file       print the path of the lastdir file\n  \
                      pl, --path-list           print configuration and data paths\n  \
                      -di, --debug-info         print debug information\n  \
-                     -fh, --fix-hotkeys        accepted for parity (files are shared)\n  \
-                     -fch, --fix-config-file   accepted for parity (files are shared)\n  \
+                     -fh, --fix-hotkeys        append missing Superfile hotkeys\n  \
+                     -fch, --fix-config-file   append missing Superfile config fields\n  \
                      -v, --version             print the version",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -102,8 +159,7 @@ fn parse_cli() -> Cli {
                 std::process::exit(0);
             }
             "-di" | "--debug-info" => {
-                print_paths();
-                println!("{:<14} {}", "lastdir:", config::last_dir_file().display());
+                print_debug_info();
                 std::process::exit(0);
             }
             "-hf" | "--hotkey-file" => {
@@ -121,10 +177,8 @@ fn parse_cli() -> Cli {
                     std::env::set_var("SPF_CONFIG_OVERRIDES", all);
                 }
             }
-            "-fh" | "--fix-hotkeys" | "-fch" | "--fix-config-file" => {
-                println!("spf-rs shares superfile's config files; nothing to add");
-                std::process::exit(0);
-            }
+            "-fh" | "--fix-hotkeys" => out.fix_hotkeys = true,
+            "-fch" | "--fix-config-file" => out.fix_config = true,
             _ if name.starts_with('-') => {
                 eprintln!("spf-rs: unknown option {name}\nTry --help.");
                 std::process::exit(2);
@@ -138,6 +192,12 @@ fn parse_cli() -> Cli {
 
 fn main() -> io::Result<()> {
     let cli = parse_cli();
+    if cli.fix_config {
+        config::fix_config_file();
+    }
+    if cli.fix_hotkeys {
+        config::fix_hotkeys_file();
+    }
     let loaded = match config::load() {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -145,6 +205,15 @@ fn main() -> io::Result<()> {
             std::process::exit(1);
         }
     };
+    config::debug_log(
+        &loaded.config,
+        &format!(
+            "startup version={} debug={} paths={}",
+            env!("CARGO_PKG_VERSION"),
+            loaded.config.debug,
+            cli.paths.len()
+        ),
+    );
     config::check_for_updates(&loaded.config);
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
@@ -199,8 +268,14 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bo
         terminal.draw(|frame| ui::draw(frame, app))?;
         if event::poll(Duration::from_millis(60))? {
             match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => app.handle_key(key),
-                Event::Mouse(mouse) => app.handle_mouse(mouse),
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    config::debug_log(&app.cfg, &format!("key {key:?}"));
+                    app.handle_key(key);
+                }
+                Event::Mouse(mouse) => {
+                    config::debug_log(&app.cfg, &format!("mouse {mouse:?}"));
+                    app.handle_mouse(mouse);
+                }
                 Event::Resize(_, _) => {}
                 _ => {}
             }

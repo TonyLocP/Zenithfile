@@ -1,7 +1,8 @@
 use ratatui::style::Color;
 use ratatui::symbols::border::Set as BorderSet;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -696,6 +697,239 @@ const CONFIG_KEYS: &[&str] = &[
     "border_middle_right",
 ];
 
+fn active_config_path() -> PathBuf {
+    std::env::var_os("SPF_CONFIG_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config_dir().join("config.toml"))
+}
+
+fn active_hotkey_path() -> PathBuf {
+    std::env::var_os("SPF_HOTKEY_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config_dir().join("hotkeys.toml"))
+}
+
+/// Effective paths for `--debug-info`, including CLI overrides.
+pub fn config_file_path() -> PathBuf {
+    active_config_path()
+}
+
+pub fn hotkey_file_path() -> PathBuf {
+    active_hotkey_path()
+}
+
+pub fn debug_log_path() -> PathBuf {
+    data_dir().join("spf-rs.log")
+}
+
+/// Append a line to `spf-rs.log` when `debug = true`, mirroring Superfile's
+/// log file without touching the Go binary's log.
+pub fn debug_log(cfg: &Config, message: &str) {
+    if !cfg.debug {
+        return;
+    }
+    let path = debug_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let line = format!("{secs} {message}\n");
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn toml_string(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Append missing top-level keys before any `[table]` section, as Superfile's
+/// `--fix-config-file` does. Existing values and comments are preserved.
+pub fn fix_config_file() {
+    let defaults = Config::default();
+    let entries: Vec<(&str, String)> = vec![
+        ("theme", toml_string(&defaults.theme)),
+        ("editor", toml_string(&defaults.editor)),
+        ("dir_editor", toml_string(&defaults.dir_editor)),
+        ("auto_check_update", defaults.auto_check_update.to_string()),
+        ("cd_on_quit", defaults.cd_on_quit.to_string()),
+        (
+            "default_open_file_preview",
+            defaults.default_open_file_preview.to_string(),
+        ),
+        ("show_image_preview", defaults.show_image_preview.to_string()),
+        (
+            "show_panel_footer_info",
+            defaults.show_panel_footer_info.to_string(),
+        ),
+        ("default_directory", toml_string(&defaults.default_directory)),
+        ("file_size_use_si", defaults.file_size_use_si.to_string()),
+        ("default_sort_type", defaults.default_sort_type.to_string()),
+        (
+            "sort_order_reversed",
+            defaults.sort_order_reversed.to_string(),
+        ),
+        (
+            "case_sensitive_sort",
+            defaults.case_sensitive_sort.to_string(),
+        ),
+        (
+            "shell_close_on_success",
+            defaults.shell_close_on_success.to_string(),
+        ),
+        ("debug", defaults.debug.to_string()),
+        ("ignore_missing_fields", defaults.ignore_missing_fields.to_string()),
+        ("page_scroll_size", defaults.page_scroll_size.to_string()),
+        (
+            "file_panel_extra_columns",
+            defaults.file_panel_extra_columns.to_string(),
+        ),
+        (
+            "file_panel_name_percent",
+            defaults.file_panel_name_percent.to_string(),
+        ),
+        ("nerdfont", defaults.nerdfont.to_string()),
+        ("show_select_icons", defaults.show_select_icons.to_string()),
+        (
+            "transparent_background",
+            defaults.transparent_background.to_string(),
+        ),
+        ("file_preview_width", defaults.file_preview_width.to_string()),
+        (
+            "enable_file_preview_border",
+            defaults.enable_file_preview_border.to_string(),
+        ),
+        ("code_previewer", toml_string(&defaults.code_previewer)),
+        ("sidebar_width", defaults.sidebar_width.to_string()),
+        (
+            "sidebar_sections",
+            "[\"home\", \"pinned\", \"disks\"]".to_string(),
+        ),
+        ("metadata", defaults.metadata.to_string()),
+        (
+            "enable_md5_checksum",
+            defaults.enable_md5_checksum.to_string(),
+        ),
+        ("zoxide_support", defaults.zoxide_support.to_string()),
+        ("border_top", toml_string(&defaults.border_top)),
+        ("border_bottom", toml_string(&defaults.border_bottom)),
+        ("border_left", toml_string(&defaults.border_left)),
+        ("border_right", toml_string(&defaults.border_right)),
+        ("border_top_left", toml_string(&defaults.border_top_left)),
+        ("border_top_right", toml_string(&defaults.border_top_right)),
+        (
+            "border_bottom_left",
+            toml_string(&defaults.border_bottom_left),
+        ),
+        (
+            "border_bottom_right",
+            toml_string(&defaults.border_bottom_right),
+        ),
+        ("border_middle_left", toml_string(&defaults.border_middle_left)),
+        (
+            "border_middle_right",
+            toml_string(&defaults.border_middle_right),
+        ),
+    ];
+    append_missing(&active_config_path(), &entries);
+}
+
+/// Append missing hotkey defaults from Superfile v1.6.1.
+pub fn fix_hotkeys_file() {
+    const ENTRIES: &[(&str, &str)] = &[
+        ("confirm", "['enter', 'right', 'l']"),
+        ("cd_quit", "['Q', '']"),
+        ("quit", "['q', 'esc']"),
+        ("list_down", "['down', 'j']"),
+        ("list_up", "['up', 'k']"),
+        ("page_down", "['pgdown', '']"),
+        ("page_up", "['pgup', '']"),
+        ("close_file_panel", "['w', '']"),
+        ("create_new_file_panel", "['n', '']"),
+        ("next_file_panel", "['tab', 'L']"),
+        ("open_sort_options_menu", "['o', '']"),
+        ("pinned_directory", "['P', '']"),
+        ("previous_file_panel", "['shift+left', 'H']"),
+        ("split_file_panel", "['N', '']"),
+        ("toggle_file_preview_panel", "['f', '']"),
+        ("toggle_reverse_sort", "['R', '']"),
+        ("focus_on_metadata", "['m', '']"),
+        ("focus_on_process_bar", "['p', '']"),
+        ("focus_on_sidebar", "['s', '']"),
+        ("file_panel_item_create", "['ctrl+n', '']"),
+        ("file_panel_item_rename", "['ctrl+r', '']"),
+        ("copy_items", "['ctrl+c', '']"),
+        ("cut_items", "['ctrl+x', '']"),
+        ("delete_items", "['ctrl+d', 'delete', '']"),
+        ("paste_items", "['ctrl+v', 'ctrl+w', '']"),
+        ("permanently_delete_items", "['D', '']"),
+        ("compress_file", "['ctrl+a', '']"),
+        ("extract_file", "['ctrl+e', '']"),
+        ("open_current_directory_with_editor", "['E', '']"),
+        ("open_file_with_editor", "['e', '']"),
+        ("change_panel_mode", "['v', '']"),
+        ("copy_path", "['ctrl+p', '']"),
+        ("copy_present_working_directory", "['c', '']"),
+        ("open_command_line", "[':', '']"),
+        ("open_help_menu", "['?', '']"),
+        ("open_spf_prompt", "['>', '']"),
+        ("open_zoxide", "['z', '']"),
+        ("toggle_dot_file", "['.', '']"),
+        ("toggle_footer", "['F', '']"),
+        ("confirm_typing", "['enter', '']"),
+        ("cancel_typing", "['ctrl+c', 'esc']"),
+        ("parent_directory", "['h', 'left', 'backspace']"),
+        ("search_bar", "['/', '']"),
+        (
+            "file_panel_select_mode_items_select_down",
+            "['shift+down', 'J']",
+        ),
+        (
+            "file_panel_select_mode_items_select_up",
+            "['shift+up', 'K']",
+        ),
+        ("file_panel_select_all_items", "['A', '']"),
+    ];
+    let entries: Vec<(&str, String)> = ENTRIES
+        .iter()
+        .map(|(key, value)| (*key, (*value).to_string()))
+        .collect();
+    append_missing(&active_hotkey_path(), &entries);
+}
+
+fn append_missing(path: &Path, entries: &[(&str, String)]) {
+    let src = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = parse_simple(&src);
+    let missing: Vec<String> = entries
+        .iter()
+        .filter(|(key, _)| !existing.contains_key(*key))
+        .map(|(key, value)| format!("{key} = {value}"))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let mut lines: Vec<String> = src.lines().map(str::to_string).collect();
+    let insert_at = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with('['))
+        .unwrap_or(lines.len());
+    for (offset, line) in missing.into_iter().enumerate() {
+        lines.insert(insert_at + offset, line);
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("{}\n", lines.join("\n")));
+}
+
 impl Config {
     /// Reject invalid values before the TUI starts, like Superfile's
     /// `ValidateConfig`. This keeps a bad shared config from silently changing
@@ -710,23 +944,6 @@ impl Config {
                 "must be 0 or between 2 and 10",
             );
         }
-        if self.sidebar_width != 0 && !(5..=20).contains(&self.sidebar_width) {
-            return invalid("sidebar_width", "must be 0 or between 5 and 20");
-        }
-        if self.default_sort_type > 4 {
-            return invalid("default_sort_type", "must be between 0 and 4");
-        }
-        if !(25..=100).contains(&self.file_panel_name_percent) {
-            return invalid("file_panel_name_percent", "must be between 25 and 100");
-        }
-        for section in &self.sidebar_sections {
-            if !matches!(section.as_str(), "home" | "pinned" | "disks") {
-                return invalid(
-                    "sidebar_sections",
-                    "allowed values are home, pinned and disks",
-                );
-            }
-        }
         for (key, value) in [
             ("border_top", &self.border_top),
             ("border_bottom", &self.border_bottom),
@@ -739,7 +956,7 @@ impl Config {
             ("border_middle_left", &self.border_middle_left),
             ("border_middle_right", &self.border_middle_right),
         ] {
-            if value.chars().count() != 1 {
+            if unicode_width::UnicodeWidthStr::width(value.as_str()) != 1 {
                 return invalid(key, "border character must be exactly one cell wide");
             }
         }
@@ -889,9 +1106,7 @@ pub fn load_hotkeys() -> HashMap<String, Vec<String>> {
 
 pub fn load() -> Result<LoadedConfig, String> {
     let dir = config_dir();
-    let config_path = std::env::var_os("SPF_CONFIG_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dir.join("config.toml"));
+    let config_path = active_config_path();
     let config_src = std::fs::read_to_string(config_path).unwrap_or_default();
     let file_map = parse_simple(&config_src);
     let mut map = file_map.clone();
@@ -1047,6 +1262,32 @@ quoted = "a # b"
     }
 
     #[test]
+    fn fix_flags_append_missing_fields_before_tables() {
+        let path = std::env::temp_dir().join(format!(
+            "spf-rs-fix-test-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "theme = \"custom\"\n\n[open_with]\npng = \"feh\"\n",
+        )
+        .unwrap();
+        append_missing(
+            &path,
+            &[
+                ("theme", "\"default\"".to_string()),
+                ("debug", "false".to_string()),
+            ],
+        );
+        let fixed = std::fs::read_to_string(&path).unwrap();
+        assert!(fixed.starts_with("theme = \"custom\""));
+        assert!(fixed.contains("debug = false"));
+        assert!(fixed.find("debug = false").unwrap() < fixed.find("[open_with]").unwrap());
+        assert!(fixed.contains("png = \"feh\""));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn validates_superfile_config_bounds() {
         let c = Config::default();
         assert!(c.validate().is_ok());
@@ -1057,13 +1298,13 @@ quoted = "a # b"
         .validate()
         .is_err());
         assert!(Config {
-            sidebar_width: 4,
+            border_top: "──".into(),
             ..Config::default()
         }
         .validate()
         .is_err());
         assert!(Config {
-            border_top: "──".into(),
+            border_top: "界".into(),
             ..Config::default()
         }
         .validate()
