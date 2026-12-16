@@ -102,18 +102,13 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `Tab` / `shift+Tab` | next / previous panel |
 | `ctrl+n` / `ctrl+w` | new / close panel |
 | `ctrl+p` | focus the process footer (`j`/`k` browse, `Esc` return); disabled when the footer is hidden |
+| `S` | focus the sidebar (`/` filters directories, `r` renames a pinned entry, `Enter` visits, `Esc` returns) |
+| `ctrl+l` | refresh |
 | mouse wheel | scroll the focused area (panels, sidebar, jobs, modals) |
 | `Shift+↑/↓` | extend selection up/down |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
-| `Q` | quit and print the current directory (`cd_on_quit`) |
+| `q`, `Q` | quit; `Q` also writes `lastdir` for `cd`-on-quit shell integration (background jobs ask first) |
 | `?` | help overlay (`/` fuzzy-search the entries, `q`/`Esc` close) |
-| `ctrl+n`, `ctrl+w` | split a new panel in the current directory, close panel |
-| `Tab`, `shift+Tab` | next / previous panel |
-| `S` | focus the sidebar (`/` filters directories, `r` renames a pinned entry, `Enter` visits, `Esc` returns) |
-| `>` | SPF prompt: `open`/`split`/`cd`, or any other shell command (stays open until `Esc` or a successful command when `shell_close_on_success = true`) |
-| `ctrl+p` | focus the process footer (`j`/`k` browse, `Esc` back) |
-| `ctrl+l`, `q` | refresh, quit (background jobs ask for confirmation first) |
-| `Q` | quit and write `lastdir` for `cd`-on-quit shell integration |
 
 ### Yazi-style prefixes
 
