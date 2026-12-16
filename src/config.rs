@@ -225,7 +225,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme: "rose-pine".into(),
+            theme: "catppuccin-mocha".into(),
             sidebar_width: 20,
             editor: String::new(),
             dir_editor: String::new(),
@@ -372,7 +372,7 @@ impl Config {
     }
 }
 
-/// A subset of superfile's theme file, with rose-pine as the defaults.
+/// A subset of superfile's theme file, with rose-pine-compatible fallback colors.
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub full_screen_fg: String,
@@ -1144,7 +1144,7 @@ pub fn load() -> Result<LoadedConfig, String> {
     config.validate()?;
 
     let theme_name = if config.theme.trim().is_empty() {
-        "rose-pine"
+        "catppuccin-mocha"
     } else {
         config.theme.trim()
     };
