@@ -346,6 +346,9 @@ pub struct ExternalLaunch {
     pub program: String,
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
+    /// Shell prompt commands capture their output and keep the TUI on screen;
+    /// editors suspend the TUI so they can use the terminal interactively.
+    pub capture: bool,
 }
 
 pub struct Message {
@@ -435,6 +438,7 @@ pub struct App {
     pub history_index: usize,
     suppress_history: bool,
     quit_confirm: Option<bool>,
+    pub shell_result: Option<(bool, String)>,
     pub should_quit: bool,
 }
 
@@ -576,6 +580,7 @@ impl App {
             history_index: 0,
             suppress_history: false,
             quit_confirm: None,
+            shell_result: None,
             should_quit: false,
         };
         for path in paths {
@@ -935,6 +940,14 @@ impl App {
                 self.panel_mut().selected.clear();
                 self.info("selection cleared");
             }
+        }
+        if self.vim.mode == Mode::Shell
+            && matches!(
+                key.code,
+                KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End
+            )
+        {
+            self.shell_result = None;
         }
         let mut action = self.vim.handle(key);
         let in_search = self.vim.mode == Mode::Search;
@@ -1403,7 +1416,7 @@ impl App {
             Action::PrevPanel => self.prev_panel(),
             Action::ShellStart => {}
             Action::ShellCommit(cmd) => self.run_spf_prompt(&cmd),
-            Action::ShellCancel => {}
+            Action::ShellCancel => self.shell_result = None,
             Action::SortName(rev) => self.set_sort(fs::SortKey::Name, rev),
             Action::SortSize(rev) => self.set_sort(fs::SortKey::Size, rev),
             Action::SortTime(rev) => self.set_sort(fs::SortKey::Time, rev),
@@ -1892,11 +1905,26 @@ impl App {
     }
 
     fn run_spf_prompt(&mut self, cmd: &str) {
+        let cmd = cmd.trim();
+        if cmd.is_empty() {
+            self.shell_result = None;
+            return;
+        }
         let name = cmd.split_whitespace().next().unwrap_or("");
         if matches!(name, "open" | "split" | "cd") {
             self.run_command(cmd);
+            let ok = !self.message.as_ref().map(|m| m.error).unwrap_or(false);
+            let text = self
+                .message
+                .as_ref()
+                .map(|m| m.text.clone())
+                .unwrap_or_else(|| format!("ran: {cmd}"));
+            self.shell_result = Some((ok, text));
         } else {
             self.run_shell(cmd);
+        }
+        if !self.cfg.shell_close_on_success {
+            self.vim.start_input(crate::vim::Mode::Shell, String::new());
         }
     }
 
@@ -1910,8 +1938,33 @@ impl App {
             program: "sh".to_string(),
             args: vec!["-c".to_string(), cmd.to_string()],
             cwd: Some(cwd),
+            capture: true,
         });
-        self.info(format!("ran: {cmd}"));
+        self.shell_result = Some((true, format!("running: {cmd}")));
+    }
+
+    /// Called by the main loop after a captured shell-prompt command finishes.
+    pub fn shell_finished(&mut self, code: i32, output: String) {
+        let ok = code == 0;
+        let output = output
+            .trim()
+            .chars()
+            .filter(|c| *c != '\u{1b}')
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .collect::<String>();
+        let detail = if output.is_empty() {
+            "(No output)".to_string()
+        } else {
+            output.chars().take(160).collect()
+        };
+        let result = format!("Command exited with status {code}, {detail}");
+        if self.cfg.shell_close_on_success && ok {
+            self.vim.mode = crate::vim::Mode::Normal;
+            self.shell_result = None;
+            self.info(result);
+        } else {
+            self.shell_result = Some((ok, result));
+        }
     }
 
     pub fn after_external(&mut self) {
@@ -2401,6 +2454,7 @@ impl App {
             program,
             args,
             cwd: None,
+            capture: false,
         });
     }
 

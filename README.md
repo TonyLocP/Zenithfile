@@ -92,7 +92,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `/`, `n`, `N` | search |
 | `g/` | fuzzy-filter the panel (also `:filter <text>`); `Esc` clears it |
 | `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`) |
-| `>` | SPF prompt (runs `open`/`split`/`cd` as commands, anything else as a shell command) |
+| `>` | SPF prompt (runs `open`/`split`/`cd` as commands, anything else as a shell command; stays open after success unless `shell_close_on_success = true`) |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
@@ -110,7 +110,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `ctrl+n`, `ctrl+w` | split a new panel in the current directory, close panel |
 | `Tab`, `shift+Tab` | next / previous panel |
 | `S` | focus the sidebar (`/` filters directories, `r` renames a pinned entry, `Enter` visits, `Esc` returns) |
-| `>` | SPF prompt: `open`/`split`/`cd`, or any other shell command |
+| `>` | SPF prompt: `open`/`split`/`cd`, or any other shell command (stays open until `Esc` or a successful command when `shell_close_on_success = true`) |
 | `ctrl+p` | focus the process footer (`j`/`k` browse, `Esc` back) |
 | `ctrl+l`, `q` | refresh, quit (background jobs ask for confirmation first) |
 | `Q` | quit and write `lastdir` for `cd`-on-quit shell integration |

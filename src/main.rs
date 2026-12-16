@@ -281,7 +281,22 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bo
             }
         }
         if let Some(launch) = app.pending_launch.take() {
-            if let Err(err) = run_external(terminal, &launch, enhanced) {
+            if launch.capture {
+                let mut command = Command::new(&launch.program);
+                command.args(&launch.args);
+                if let Some(cwd) = &launch.cwd {
+                    command.current_dir(cwd);
+                }
+                match command.output() {
+                    Ok(out) => {
+                        let code = out.status.code().unwrap_or(-1);
+                        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+                        text.push_str(&String::from_utf8_lossy(&out.stderr));
+                        app.shell_finished(code, text);
+                    }
+                    Err(err) => app.shell_finished(-1, err.to_string()),
+                }
+            } else if let Err(err) = run_external(terminal, &launch, enhanced) {
                 app.launch_error(err);
             }
             app.after_external();

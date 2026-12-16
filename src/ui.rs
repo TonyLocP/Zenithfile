@@ -1075,6 +1075,11 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     if app.focus_sidebar {
         right.push_str("SIDEBAR ");
     }
+    if let Some((ok, result)) = &app.shell_result {
+        right.push_str(if *ok { "ok: " } else { "err: " });
+        right.push_str(&result.chars().take(96).collect::<String>());
+        right.push(' ');
+    }
     right.push_str(&format!(
         "{}/{} ",
         if app.panels[app.active].entries.is_empty() {
