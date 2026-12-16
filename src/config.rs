@@ -944,6 +944,23 @@ impl Config {
                 "must be 0 or between 2 and 10",
             );
         }
+        if self.sidebar_width != 0 && !(5..=20).contains(&self.sidebar_width) {
+            return invalid("sidebar_width", "must be 0 or between 5 and 20");
+        }
+        if self.default_sort_type > 4 {
+            return invalid("default_sort_type", "must be between 0 and 4");
+        }
+        if !(25..=100).contains(&self.file_panel_name_percent) {
+            return invalid("file_panel_name_percent", "must be between 25 and 100");
+        }
+        for section in &self.sidebar_sections {
+            if !matches!(section.as_str(), "home" | "pinned" | "disks") {
+                return invalid(
+                    "sidebar_sections",
+                    "allowed values are home, pinned and disks",
+                );
+            }
+        }
         for (key, value) in [
             ("border_top", &self.border_top),
             ("border_bottom", &self.border_bottom),
@@ -1293,6 +1310,12 @@ quoted = "a # b"
         assert!(c.validate().is_ok());
         assert!(Config {
             file_preview_width: 1,
+            ..Config::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            sidebar_width: 4,
             ..Config::default()
         }
         .validate()
