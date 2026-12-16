@@ -1559,6 +1559,7 @@ impl App {
             self.error(format!("{} is not a directory", path.display()));
             return;
         }
+        self.track_zoxide(&path);
         self.panel_mut().cwd = path.clone();
         if !self.suppress_history {
             self.history.truncate(self.history_index + 1);
@@ -3217,6 +3218,22 @@ fn resolve_initial_path(path: PathBuf, cfg: &Config) -> PathBuf {
         }
     }
     config::home_dir()
+}
+
+impl App {
+    /// Record directory visits in zoxide, matching Superfile's
+    /// `trackDirectoryWithZoxide`.
+    fn track_zoxide(&self, path: &Path) {
+        if !self.cfg.zoxide_support {
+            return;
+        }
+        let _ = Command::new("zoxide")
+            .arg("add")
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
 }
 
 fn zoxide_query(query: &Path) -> Option<PathBuf> {
