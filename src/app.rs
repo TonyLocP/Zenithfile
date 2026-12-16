@@ -486,7 +486,7 @@ impl App {
                 } else {
                     fallback.join(configured)
                 };
-                (configured, None)
+                (resolve_initial_path(configured, &loaded.config), None)
             }
             None => (fallback.clone(), None),
         };
@@ -2482,7 +2482,7 @@ impl App {
         } else if let Some(key) = fs::SortKey::parse(arg) {
             self.set_sort(key, false);
         } else {
-            self.error("usage: :sort name|size|time|ext|reverse");
+            self.error("usage: :sort name|size|time|type|natural|reverse");
         }
     }
 
@@ -2851,11 +2851,7 @@ impl App {
         match data {
             Some(bytes) if !bytes.contains(&0) => {
                 let text = String::from_utf8_lossy(&bytes);
-                let lines: Vec<Line<'static>> = text
-                    .lines()
-                    .take(2000)
-                    .map(|l| Line::from(l.replace('\t', "    ")))
-                    .collect();
+                let lines = builtin_highlight(&text, &ext, self.palette);
                 self.preview = Preview {
                     kind: PreviewKind::Text(lines),
                 };
@@ -2867,6 +2863,145 @@ impl App {
             }
         }
     }
+}
+
+/// A small built-in highlighter for Superfile's default `code_previewer`.
+/// It is intentionally dependency-free: comments, strings, numbers and common
+/// language keywords are enough to make code previews readable at a glance.
+fn builtin_highlight(text: &str, ext: &str, pal: Palette) -> Vec<Line<'static>> {
+    const RUST: &[&str] = &[
+        "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+        "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
+        "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true",
+        "type", "unsafe", "use", "where", "while",
+    ];
+    const PY: &[&str] = &[
+        "and", "as", "async", "await", "break", "class", "continue", "def", "del", "elif", "else",
+        "except", "False", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+        "None", "nonlocal", "not", "or", "pass", "raise", "return", "True", "try", "while", "with",
+        "yield",
+    ];
+    const JS: &[&str] = &[
+        "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
+        "delete", "else", "export", "extends", "false", "finally", "for", "from", "function",
+        "if", "import", "in", "instanceof", "let", "new", "null", "of", "return", "static",
+        "super", "switch", "this", "throw", "true", "try", "typeof", "undefined", "var", "while",
+        "yield",
+    ];
+    const SHELL: &[&str] = &[
+        "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in",
+        "local", "then", "while",
+    ];
+    const TOML: &[&str] = &["false", "true"];
+    const SQL: &[&str] = &[
+        "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create",
+        "table", "alter", "drop", "join", "on", "group", "by", "order", "limit", "and", "or", "not",
+        "null", "true", "false",
+    ];
+
+    let (keywords, comment): (&[&str], &str) = match ext {
+        "rs" => (RUST, "//"),
+        "py" | "pyw" => (PY, "#"),
+        "js" | "jsx" | "ts" | "tsx" => (JS, "//"),
+        "go" => (JS, "//"),
+        "sh" | "bash" | "zsh" | "fish" => (SHELL, "#"),
+        "toml" | "conf" | "ini" => (TOML, "#"),
+        "yaml" | "yml" => (TOML, "#"),
+        "sql" => (SQL, "--"),
+        "lua" => (JS, "--"),
+        "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "cs" | "php" | "swift" | "kt" => (JS, "//"),
+        _ => (&[], ""),
+    };
+
+    let keyword_color = pal.top_path;
+    let string_color = pal.correct;
+    let comment_color = pal.sidebar_title;
+    let number_color = pal.help_hotkey;
+
+    text.lines()
+        .take(2000)
+        .map(|line| {
+            let line = line.replace('\t', "    ");
+            if keywords.is_empty() || line.trim_start().starts_with(comment) {
+                let color = if line.trim_start().starts_with(comment) && !comment.is_empty() {
+                    Some(comment_color)
+                } else {
+                    None
+                };
+                return match color {
+                    Some(color) => Line::from(Span::styled(line, Style::default().fg(color))),
+                    None => Line::from(line),
+                };
+            }
+            let chars: Vec<char> = line.chars().collect();
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            let mut i = 0;
+            let push = |spans: &mut Vec<Span<'static>>, text: String, color: Color| {
+                if let Some(last) = spans.last_mut() {
+                    if last.style.fg == Some(color) {
+                        last.content.to_mut().push_str(&text);
+                        return;
+                    }
+                }
+                spans.push(Span::styled(text, Style::default().fg(color)));
+            };
+            let base = pal.fg;
+            while i < chars.len() {
+                let c = chars[i];
+                if !comment.is_empty()
+                    && chars[i..].iter().collect::<String>().starts_with(comment)
+                {
+                    push(&mut spans, chars[i..].iter().collect(), comment_color);
+                    break;
+                }
+                if c == '"' || c == '\'' || c == '`' {
+                    let mut token = String::new();
+                    token.push(c);
+                    i += 1;
+                    while i < chars.len() {
+                        token.push(chars[i]);
+                        let quote = chars[i] == c;
+                        i += 1;
+                        if quote {
+                            break;
+                        }
+                        if c != '`' && chars.get(i - 1) == Some(&'\\') && i < chars.len() {
+                            token.push(chars[i]);
+                            i += 1;
+                        }
+                    }
+                    push(&mut spans, token, string_color);
+                    continue;
+                }
+                if c.is_ascii_digit() {
+                    let mut token = String::new();
+                    while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '.') {
+                        token.push(chars[i]);
+                        i += 1;
+                    }
+                    push(&mut spans, token, number_color);
+                    continue;
+                }
+                if c.is_alphabetic() || c == '_' {
+                    let mut token = String::new();
+                    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                        token.push(chars[i]);
+                        i += 1;
+                    }
+                    let color = if keywords.contains(&token.as_str()) {
+                        keyword_color
+                    } else {
+                        base
+                    };
+                    push(&mut spans, token, color);
+                    continue;
+                }
+                push(&mut spans, c.to_string(), base);
+                i += 1;
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// `bat` output with ANSI colours, converted to ratatui lines. Background

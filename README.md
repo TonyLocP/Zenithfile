@@ -11,7 +11,8 @@ A vim-flavoured TUI file manager for Linux, inspired by
 - `z` zoxide navigation and `s` fd file finder modals
 - Image previews rendered with [chafa](https://hpjansson.org/chafa/) when it is
   installed (optional; text previews work without it)
-- Syntax-highlighted previews via `bat`/`batcat` when `code_previewer = "bat"`
+- Syntax-highlighted previews: built-in lightweight highlighter by default, or
+  `bat`/`batcat` when `code_previewer = "bat"`
 
 ## Build
 
@@ -26,9 +27,13 @@ symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
 Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
 (image previews), `bat`/`batcat` (when `code_previewer = "bat"`), `exiftool` (metadata),
 `xdg-open` (Enter on a file). `e` and `E` use `editor` and `dir_editor` from
-`config.toml`, then `$EDITOR`, then `nano`/`xdg-open`; the terminal is suspended
-while the editor runs. Quitting with background jobs running asks for
-confirmation.
+`config.toml`, then `$EDITOR`, then `nano`/`vi`; the terminal is suspended while
+the editor runs. Invalid config values are rejected at startup, missing fields
+are reported unless `ignore_missing_fields = true`, and missing startup paths
+fall back through zoxide (when enabled) then the home directory. With
+`auto_check_update = true`, newer Superfile releases are checked once a day
+using a separate `spf-rs-lastCheckVersion` cache. Quitting with background jobs
+running asks for confirmation.
 
 ## Configuration
 

@@ -24,7 +24,7 @@ pub struct SortModal {
     pub cursor: usize,
 }
 
-pub const SORT_OPTIONS: &[&str] = &["name", "size", "time", "extension", "natural", "reverse"];
+pub const SORT_OPTIONS: &[&str] = &["name", "size", "time", "type", "natural", "reverse"];
 
 pub const HELP: &[(&str, &str)] = &[
     ("h j k l", "parent, down, up, enter"),

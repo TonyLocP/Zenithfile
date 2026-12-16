@@ -31,7 +31,7 @@ impl SortKey {
             SortKey::Name => "name",
             SortKey::Size => "size",
             SortKey::Time => "time",
-            SortKey::Ext => "ext",
+            SortKey::Ext => "type",
             SortKey::Natural => "natural",
         }
     }
@@ -41,7 +41,7 @@ impl SortKey {
             "name" => Some(SortKey::Name),
             "size" => Some(SortKey::Size),
             "time" | "mtime" | "date" => Some(SortKey::Time),
-            "ext" | "extension" => Some(SortKey::Ext),
+            "ext" | "extension" | "type" => Some(SortKey::Ext),
             "natural" => Some(SortKey::Natural),
             _ => None,
         }
