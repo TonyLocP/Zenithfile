@@ -3,7 +3,7 @@
 A vim-flavoured TUI file manager for Linux, inspired by
 [superfile](https://github.com/yorukot/superfile).
 
-- Superfile-style layout: sidebar + file panel + preview
+- Superfile-style layout: sidebar + file panel + preview + persistent process/metadata/clipboard footer
 - Reads existing `~/.config/superfile/config.toml` and themes
 - Vim motions, counts, visual mode, operators, registers, marks, search and
   a `:` command line
@@ -100,7 +100,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |
 | `Tab` / `shift+Tab` | next / previous panel |
 | `ctrl+n` / `ctrl+w` | new / close panel |
-| `ctrl+p` | focus the process bar (`j`/`k` browse, `Esc` return) |
+| `ctrl+p` | focus the process footer (`j`/`k` browse, `Esc` return); disabled when the footer is hidden |
 | mouse wheel | scroll the focused area (panels, sidebar, jobs, modals) |
 | `Shift+↑/↓` | extend selection up/down |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
@@ -110,7 +110,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `Tab`, `shift+Tab` | next / previous panel |
 | `S` | focus the sidebar (`/` filters directories, `r` renames a pinned entry, `Enter` visits, `Esc` returns) |
 | `>` | SPF prompt: `open`/`split`/`cd`, or any other shell command |
-| `ctrl+p` | focus the process bar (`j`/`k` browse, `Esc` back) |
+| `ctrl+p` | focus the process footer (`j`/`k` browse, `Esc` back) |
 | `ctrl+l`, `q` | refresh, quit (background jobs ask for confirmation first) |
 | `Q` | quit and write `lastdir` for `cd`-on-quit shell integration |
 

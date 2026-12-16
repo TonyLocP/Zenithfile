@@ -1411,7 +1411,9 @@ impl App {
             Action::SortNatural(rev) => self.set_sort(fs::SortKey::Natural, rev),
             Action::FocusSidebar => self.focus_sidebar = true,
             Action::FocusJobs => {
-                if self.jobs.is_empty() {
+                if !self.cfg.show_panel_footer_info {
+                    self.error("footer is hidden");
+                } else if self.jobs.is_empty() {
                     self.error("no processes");
                 } else {
                     self.focus_jobs = !self.focus_jobs;
@@ -1424,7 +1426,9 @@ impl App {
                 }
             }
             Action::OpenMeta => {
-                if self.modal.is_none() && self.panel().current().is_some() {
+                if !self.cfg.show_panel_footer_info {
+                    self.error("footer is hidden");
+                } else if self.modal.is_none() && self.panel().current().is_some() {
                     self.modal = Some(Modal::meta());
                 }
             }

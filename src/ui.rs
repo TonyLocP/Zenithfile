@@ -248,15 +248,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     let jobs_h = app.jobs.len().min(4) as u16;
+    let info_h = if app.cfg.show_panel_footer_info && area.height > 8 {
+        1
+    } else {
+        0
+    };
     let chunks = Layout::vertical([
         Constraint::Min(3),
         Constraint::Length(jobs_h),
+        Constraint::Length(info_h),
         Constraint::Length(1),
     ])
     .split(area);
     let body = chunks[0];
     let jobs = chunks[1];
-    let status = chunks[2];
+    let info = chunks[2];
+    let status = chunks[3];
 
     let mut content_area = body;
     if app.cfg.sidebar_width > 0 && body.width >= 64 {
@@ -288,6 +295,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_status(frame, app, status);
     if jobs_h > 0 {
         draw_jobs(frame, app, jobs);
+    }
+    if info_h > 0 {
+        draw_footer_info(frame, app, info);
     }
 
     if app.modal.is_some() {
@@ -923,6 +933,64 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         Paragraph::new(lines).style(Style::default().bg(pal.sidebar_bg)),
         inner,
     );
+}
+
+fn draw_footer_info(frame: &mut Frame, app: &App, area: Rect) {
+    if area.width < 12 || area.height == 0 {
+        return;
+    }
+    let pal = app.palette;
+    let third = (area.width / 3) as usize;
+    let process = if app.jobs.is_empty() {
+        "process: idle".to_string()
+    } else {
+        let job = app.jobs.get(app.job_cursor).unwrap_or(&app.jobs[0]);
+        format!(
+            "process: {} {}/{}",
+            job.label, job.done, job.total
+        )
+    };
+    let metadata = match app.panel().current() {
+        Some(entry) => format!(
+            "meta: {} {}",
+            entry.name,
+            fs::human_size_with(entry.size, app.cfg.file_size_use_si)
+        ),
+        None => "meta: none".to_string(),
+    };
+    let register_count = app.registers.len() + usize::from(app.unnamed.is_some());
+    let clipboard = if let Some(reg) = app.unnamed.as_ref() {
+        format!(
+            "clip: {} item(s){}",
+            reg.paths.len(),
+            if reg.cut { " cut" } else { " copied" }
+        )
+    } else if register_count > 0 {
+        format!("clip: {register_count} named register(s)")
+    } else {
+        "clip: empty".to_string()
+    };
+
+    let base = Style::default().fg(pal.footer_fg).bg(pal.footer_bg);
+    let selected = Style::default()
+        .fg(pal.item_selected_fg)
+        .bg(pal.item_selected_bg)
+        .add_modifier(Modifier::BOLD);
+    let meta_selected = matches!(app.modal, Some(Modal::Meta(_)));
+    let spans = vec![
+        Span::styled(
+            truncate_end(&process, third.saturating_sub(1)),
+            if app.focus_jobs { selected } else { base },
+        ),
+        Span::styled(" │ ", base),
+        Span::styled(
+            truncate_end(&metadata, third.saturating_sub(1)),
+            if meta_selected { selected } else { base },
+        ),
+        Span::styled(" │ ", base),
+        Span::styled(truncate_end(&clipboard, third.saturating_sub(1)), base),
+    ];
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(base), area);
 }
 
 fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
