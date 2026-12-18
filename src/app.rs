@@ -1938,11 +1938,16 @@ impl App {
                 .map(|m| m.text.clone())
                 .unwrap_or_else(|| format!("ran: {cmd}"));
             self.shell_result = Some((ok, text));
+            if !self.cfg.shell_close_on_success {
+                self.vim.start_input(crate::vim::Mode::Shell, String::new());
+            }
         } else {
             self.run_shell(cmd);
-        }
-        if !self.cfg.shell_close_on_success {
-            self.vim.start_input(crate::vim::Mode::Shell, String::new());
+            // Captured shell commands finish asynchronously in the main loop;
+            // shell_finished() decides whether to keep the prompt open.
+            if !self.cfg.shell_close_on_success {
+                self.vim.start_input(crate::vim::Mode::Shell, String::new());
+            }
         }
     }
 
