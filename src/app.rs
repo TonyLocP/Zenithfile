@@ -910,7 +910,10 @@ impl App {
         if let Some(cd) = self.quit_confirm {
             self.quit_confirm = None;
             match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => self.finish_quit(cd),
+                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.finish_quit(cd),
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
+                    self.info("quit cancelled")
+                }
                 _ => self.info("quit cancelled"),
             }
             return;
@@ -1204,7 +1207,14 @@ impl App {
                 self.set_cursor(target);
             }
             Action::Enter => {
-                if let Some(entry) = self.panel().current().cloned() {
+                if self.vim.mode == Mode::Visual {
+                    if let Some(entry) = self.panel().current().cloned() {
+                        let panel = self.panel_mut();
+                        if !panel.selected.remove(&entry.path) {
+                            panel.selected.insert(entry.path);
+                        }
+                    }
+                } else if let Some(entry) = self.panel().current().cloned() {
                     if entry.is_dir {
                         self.goto_path(entry.path, None);
                     } else if self.chooser_file.is_some() {
