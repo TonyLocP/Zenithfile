@@ -936,9 +936,19 @@ impl App {
                 self.handle_sidebar_key(key);
                 return;
             }
-            if key.code == KeyCode::Esc && !self.panel().selected.is_empty() {
-                self.panel_mut().selected.clear();
-                self.info("selection cleared");
+            if key.code == KeyCode::Esc {
+                if !self.panel().selected.is_empty() {
+                    self.panel_mut().selected.clear();
+                    self.info("selection cleared");
+                } else if self.search_query.is_some() {
+                    self.search_query = None;
+                    self.search_origin = None;
+                    self.info("search cleared");
+                } else if !self.panel().filter.is_empty() {
+                    self.panel_mut().filter.clear();
+                    self.reload_panel(None);
+                    self.info("filter cleared");
+                }
             }
         }
         if self.vim.mode == Mode::Shell
