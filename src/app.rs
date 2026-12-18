@@ -940,17 +940,30 @@ impl App {
                 return;
             }
             if key.code == KeyCode::Esc {
-                if !self.panel().selected.is_empty() {
+                let cleared = if !self.panel().selected.is_empty() {
                     self.panel_mut().selected.clear();
                     self.info("selection cleared");
+                    true
                 } else if self.search_query.is_some() {
                     self.search_query = None;
                     self.search_origin = None;
                     self.info("search cleared");
+                    true
                 } else if !self.panel().filter.is_empty() {
                     self.panel_mut().filter.clear();
                     self.reload_panel(None);
                     self.info("filter cleared");
+                    true
+                } else {
+                    false
+                };
+                if cleared {
+                    self.vim.clear_pending();
+                    if self.vim.mode == Mode::Visual {
+                        self.vim.mode = Mode::Normal;
+                        self.visual_anchor = None;
+                    }
+                    return;
                 }
             }
         }
@@ -1967,9 +1980,11 @@ impl App {
                 self.vim.start_input(crate::vim::Mode::Shell, String::new());
             }
         } else {
-            self.run_shell(cmd);
-            // Captured shell commands finish asynchronously in the main loop;
-            // shell_finished() decides whether to keep the prompt open.
+            // Superfile SPF prompt only supports open/split/cd. Keep the prompt
+            // open and show a clear error instead of running an arbitrary shell cmd.
+            let text = format!("unknown SPF prompt command: {name} (use open/split/cd)");
+            self.error(text.clone());
+            self.shell_result = Some((false, text));
             if !self.cfg.shell_close_on_success {
                 self.vim.start_input(crate::vim::Mode::Shell, String::new());
             }
