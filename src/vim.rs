@@ -417,6 +417,10 @@ impl Vim {
         self.mark = None;
     }
 
+    pub fn clear_pending(&mut self) {
+        self.reset_pending();
+    }
+
     fn take_count(&mut self, default: u32) -> u32 {
         match self.count.take() {
             Some(0) | None => default,

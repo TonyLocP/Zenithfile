@@ -979,13 +979,18 @@ impl App {
         let in_search = self.vim.mode == Mode::Search;
         let in_filter = self.vim.mode == Mode::Filter;
         if matches!(self.vim.mode, Mode::Normal | Mode::Visual)
-            && !self.vim.pending()
             && !self.focus_sidebar
         {
             if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
                 let override_builtin =
                     hotkey_override(&action, &custom, self.vim.mode == Mode::Visual);
-                if override_builtin {
+                if override_builtin && (!self.vim.pending() || matches!(action, Action::Nop)) {
+                    // If vim started a pending sequence (e.g. mark on 'm') but the
+                    // user explicitly configured this key in Superfile hotkeys, honor
+                    // the configured command.
+                    if self.vim.pending() {
+                        self.vim.clear_pending();
+                    }
                     match custom {
                         Action::CommandStart => self.vim.start_input(Mode::Command, String::new()),
                         Action::ShellStart => self.vim.start_input(Mode::Shell, String::new()),
