@@ -133,6 +133,8 @@ pub enum Action {
     SortTime(bool),
     SortExt(bool),
     SortNatural(bool),
+    ConfirmTyping,
+    CancelTyping,
     FocusSidebar,
     FocusJobs,
     OpenSort,
@@ -299,7 +301,8 @@ pub fn hotkey_action(name: &str) -> Option<Action> {
         "file_panel_select_all_items" => Action::ToggleSelectAll,
         "history_back" => Action::HistoryBack,
         "history_forward" => Action::HistoryForward,
-        "cancel_typing" | "confirm_typing" => Action::Nop,
+        "confirm_typing" => Action::ConfirmTyping,
+        "cancel_typing" => Action::CancelTyping,
         _ => return None,
     })
 }
@@ -372,6 +375,18 @@ impl Vim {
             || self.prefix.is_some()
             || self.awaiting_register
             || self.mark.is_some()
+    }
+
+    pub fn is_input_mode(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Command
+                | Mode::Search
+                | Mode::Rename
+                | Mode::Create
+                | Mode::Shell
+                | Mode::Filter
+        )
     }
 
     pub fn pending_display(&self) -> String {        let mut s = String::new();

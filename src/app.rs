@@ -949,6 +949,22 @@ impl App {
         {
             self.shell_result = None;
         }
+        let mut key = key;
+        if self.vim.is_input_mode() {
+            if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+                match custom {
+                    Action::ConfirmTyping => {
+                        key.code = KeyCode::Enter;
+                        key.modifiers = KeyModifiers::empty();
+                    }
+                    Action::CancelTyping => {
+                        key.code = KeyCode::Esc;
+                        key.modifiers = KeyModifiers::empty();
+                    }
+                    _ => {}
+                }
+            }
+        }
         let mut action = self.vim.handle(key);
         let in_search = self.vim.mode == Mode::Search;
         let in_filter = self.vim.mode == Mode::Filter;
@@ -1452,6 +1468,7 @@ impl App {
                 }
             }
             Action::Quit => self.request_quit(false),
+            Action::ConfirmTyping | Action::CancelTyping => {}
             Action::Nop => {}
         }
     }
