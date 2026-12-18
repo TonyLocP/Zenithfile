@@ -3363,6 +3363,8 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
         (Action::Move(Motion::Bottom, _), Action::HistoryForward) => true,
         // In visual mode, select-mode movement is more useful than preview scroll.
         (Action::PreviewScroll(d), Action::SelectExtend(_)) if *d != 0 && visual => true,
+        // Superfile's default dotfile toggle uses '.'; honor it when configured.
+        (Action::Repeat, Action::ToggleHidden) => true,
         _ => false,
     }
 }
@@ -3404,6 +3406,11 @@ mod tests {
             &Action::Enter,
             &Action::SelectExtend(true),
             true
+        ));
+        assert!(hotkey_override(
+            &Action::Repeat,
+            &Action::ToggleHidden,
+            false
         ));
     }
 }
