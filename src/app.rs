@@ -3368,9 +3368,9 @@ fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// Custom hotkeys are additive, but a few Superfile defaults in `hotkeys.toml`
-/// are more useful than the colliding vim built-in. Let those specific bindings
-/// win while leaving every other built-in untouched.
+/// Custom hotkeys are additive, but explicit Superfile-configured commands
+/// should win over colliding vim defaults when the user chose that key.
+/// Core vim editing/motion semantics still win for unconfigured keys.
 fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
     match (action, custom) {
         (Action::Nop, _) => true,
@@ -3380,6 +3380,49 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
         (Action::PreviewScroll(d), Action::SelectExtend(_)) if *d != 0 && visual => true,
         // Superfile's default dotfile toggle uses '.'; honor it when configured.
         (Action::Repeat, Action::ToggleHidden) => true,
+        // User-configured Superfile panel/focus/toggle/menu commands should beat
+        // colliding vim scroll/search bindings (e.g. ctrl+d metadata, ctrl+f footer,
+        // n new panel in vim-style superfile configs).
+        (
+            _,
+            Action::FocusSidebar
+            | Action::FocusJobs
+            | Action::OpenMeta
+            | Action::ToggleFooter
+            | Action::TogglePreview
+            | Action::ToggleHidden
+            | Action::NewPanel
+            | Action::ClosePanel
+            | Action::NextPanel
+            | Action::PrevPanel
+            | Action::OpenSort
+            | Action::SortReverse
+            | Action::PinDir
+            | Action::Compress
+            | Action::Extract
+            | Action::EditFile
+            | Action::EditDir
+            | Action::CopyPath
+            | Action::CopyDirPath
+            | Action::CopyName
+            | Action::CopyStem
+            | Action::CopyUrl
+            | Action::CopyDirUrl
+            | Action::CopyCwd
+            | Action::Help
+            | Action::ShellStart
+            | Action::CommandStart
+            | Action::SearchStart
+            | Action::Zoxide
+            | Action::Fd
+            | Action::Quit
+            | Action::QuitCd
+            | Action::Refresh
+            | Action::HistoryBack
+            | Action::HistoryForward
+            | Action::ConfirmTyping
+            | Action::CancelTyping,
+        ) => true,
         _ => false,
     }
 }
