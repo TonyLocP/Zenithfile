@@ -39,7 +39,9 @@ Quitting with background jobs running asks for confirmation.
 ## Configuration
 
 `spf-rs` reads the same `~/.config/superfile/config.toml` and theme files as
-Superfile. Supported keys:
+Superfile. On first run it creates the config, data, state and theme folders and
+writes default `config.toml` and `hotkeys.toml` files when they are missing.
+Supported keys:
 
 - editor, dir_editor, `[open_with]`, `default_open_file_preview`,
   `show_image_preview`, `default_directory`
@@ -92,7 +94,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `/`, `n`, `N` | search |
 | `g/` | fuzzy-filter the panel (also `:filter <text>`); `Esc` clears it |
 | `:` | command line: built-in commands (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`); any other input runs in the shell |
-| `>` | SPF prompt: `open <path>`, `split`, or `cd <path>`; other input shows an error; stays open after success unless `shell_close_on_success = true`. In an empty prompt, `:` and `>` switch between shell and SPF modes |
+| `>` | SPF prompt: `open <path>`, `split`, or `cd <path>`; paths can be quoted or escaped, and `${VAR}` / `$(cmd)` substitutions work; other input shows an error; stays open after success unless `shell_close_on_success = true`. In an empty prompt, `:` and `>` switch between shell and SPF modes |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
