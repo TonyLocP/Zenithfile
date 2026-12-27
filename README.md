@@ -91,8 +91,8 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `P` | pin / unpin the current directory |
 | `/`, `n`, `N` | search |
 | `g/` | fuzzy-filter the panel (also `:filter <text>`); `Esc` clears it |
-| `:` | command line (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`) |
-| `>` | SPF prompt (runs `open`/`split`/`cd` as commands, anything else as a shell command; stays open after success unless `shell_close_on_success = true`) |
+| `:` | command line: built-in commands (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`); any other input runs in the shell |
+| `>` | SPF prompt: `open <path>`, `split`, or `cd <path>`; other input shows an error; stays open after success unless `shell_close_on_success = true`. In an empty prompt, `:` and `>` switch between shell and SPF modes |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |

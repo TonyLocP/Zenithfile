@@ -21,7 +21,7 @@ impl Mode {
             Mode::Search => "SEARCH",
             Mode::Rename => "RENAME",
             Mode::Create => "NEW",
-            Mode::Shell => "SHELL",
+            Mode::Shell => "SPF",
             Mode::Filter => "FILTER",
         }
     }
@@ -689,13 +689,18 @@ impl Vim {
             KeyCode::Char('s') => Action::Fd,
             KeyCode::Char('z') => Action::Zoxide,
             KeyCode::Char(' ') => Action::ToggleSelect,
-            KeyCode::Char('A') if self.mode == Mode::Normal => Action::ToggleSelectAll,
+            KeyCode::Char('A') => Action::ToggleSelectAll,
             KeyCode::Char('f') => Action::TogglePreview,
             KeyCode::Char('o') => Action::OpenSort,
             KeyCode::Char('I') => Action::OpenMeta,
             KeyCode::Char('R') => Action::SortReverse,
             KeyCode::Char('.') if self.mode == Mode::Normal => Action::Repeat,
-            KeyCode::Char('D') => Action::DeleteForever,
+            KeyCode::Char('D') => {
+                if self.mode == Mode::Visual {
+                    self.mode = Mode::Normal;
+                }
+                Action::DeleteForever
+            }
             KeyCode::Char('P') => Action::PinDir,
             KeyCode::Char('F') => Action::ToggleFooter,
             KeyCode::Char('S') => Action::FocusSidebar,
@@ -836,6 +841,20 @@ impl Vim {
                 Mode::Filter => Action::FilterCommit(text),
                 _ => Action::Nop,
             }
+        } else if !ctrl
+            && self.input.is_empty()
+            && matches!(
+                (self.mode, key.code),
+                (Mode::Command, KeyCode::Char('>')) | (Mode::Shell, KeyCode::Char(':'))
+            )
+        {
+            let target = if self.mode == Mode::Command {
+                Mode::Shell
+            } else {
+                Mode::Command
+            };
+            self.start_input(target, String::new());
+            return Action::Nop;
         } else if matches!(key.code, KeyCode::Up | KeyCode::Down)
             && matches!(self.mode, Mode::Command | Mode::Search)
         {
@@ -1123,6 +1142,31 @@ mod tests {
         assert_eq!(vim.handle(key('.')), Action::Repeat);
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('.')), Action::ToggleHidden);
+    }
+
+    #[test]
+    fn empty_prompt_switches_between_shell_and_spf() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key(':')), Action::CommandStart);
+        assert_eq!(vim.mode, Mode::Command);
+        assert_eq!(vim.handle(key('>')), Action::Nop);
+        assert_eq!(vim.mode, Mode::Shell);
+        assert_eq!(vim.input, "");
+        assert_eq!(vim.handle(key(':')), Action::Nop);
+        assert_eq!(vim.mode, Mode::Command);
+        vim.handle(key('a'));
+        vim.handle(key('>'));
+        assert_eq!(vim.mode, Mode::Command);
+        assert_eq!(vim.input, "a>");
+    }
+
+    #[test]
+    fn visual_select_all_and_delete_exit() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('v')), Action::VisualStart);
+        assert_eq!(vim.handle(key('A')), Action::ToggleSelectAll);
+        assert_eq!(vim.handle(key('D')), Action::DeleteForever);
+        assert_eq!(vim.mode, Mode::Normal);
     }
 
     #[test]

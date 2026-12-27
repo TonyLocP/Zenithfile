@@ -909,6 +909,20 @@ impl App {
         }
         if let Some(cd) = self.quit_confirm {
             self.quit_confirm = None;
+            let mut key = key;
+            if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+                match custom {
+                    Action::ConfirmTyping => {
+                        key.code = KeyCode::Enter;
+                        key.modifiers = KeyModifiers::empty();
+                    }
+                    Action::CancelTyping => {
+                        key.code = KeyCode::Esc;
+                        key.modifiers = KeyModifiers::empty();
+                    }
+                    _ => {}
+                }
+            }
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.finish_quit(cd),
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
@@ -1007,23 +1021,42 @@ impl App {
                     if self.vim.pending() {
                         self.vim.clear_pending();
                     }
-                    match custom {
-                        Action::CommandStart => self.vim.start_input(Mode::Command, String::new()),
-                        Action::ShellStart => self.vim.start_input(Mode::Shell, String::new()),
-                        Action::CreateStart => self.vim.start_input(Mode::Create, String::new()),
-                        Action::SearchStart => self.vim.start_input(Mode::Search, String::new()),
+                    match &custom {
+                        Action::CommandStart => {
+                            self.vim.start_input(Mode::Command, String::new());
+                            action = Action::CommandStart;
+                        }
+                        Action::ShellStart => {
+                            self.vim.start_input(Mode::Shell, String::new());
+                            action = Action::ShellStart;
+                        }
+                        Action::CreateStart => {
+                            self.vim.start_input(Mode::Create, String::new());
+                            action = Action::CreateStart;
+                        }
+                        Action::SearchStart => {
+                            self.vim.start_input(Mode::Search, String::new());
+                            action = Action::SearchStart;
+                        }
                         Action::VisualStart => {
-                            if self.vim.mode == Mode::Visual {
+                            if matches!(action, Action::VisualStart) {
+                                action = Action::VisualStart;
+                            } else if self.vim.mode == Mode::Visual {
                                 self.vim.mode = Mode::Normal;
                                 self.visual_anchor = None;
+                                self.panel_mut().selected.clear();
+                                action = Action::VisualExit;
                             } else {
                                 self.vim.mode = Mode::Visual;
                                 self.visual_anchor = Some(self.panel().cursor);
+                                if let Some(entry) = self.panel().current().cloned() {
+                                    self.panel_mut().selected.insert(entry.path);
+                                }
+                                action = Action::VisualStart;
                             }
                         }
-                        _ => {}
+                        _ => action = custom.clone(),
                     }
-                    action = custom;
                 }
             }
         }
@@ -1079,6 +1112,21 @@ impl App {
     }
 
     fn handle_sidebar_key(&mut self, key: KeyEvent) {
+        if self.sidebar_rename.is_some() || self.sidebar.filter_input {
+            if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+                match custom {
+                    Action::ConfirmTyping if key.code != KeyCode::Enter => {
+                        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
+                        return self.handle_sidebar_key(enter);
+                    }
+                    Action::CancelTyping if key.code != KeyCode::Esc => {
+                        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::empty());
+                        return self.handle_sidebar_key(esc);
+                    }
+                    _ => {}
+                }
+            }
+        }
         if self.sidebar_rename.is_some() {
             match key.code {
                 KeyCode::Esc => self.sidebar_rename = None,
@@ -1263,12 +1311,17 @@ impl App {
             }
             Action::VisualStart => {
                 self.visual_anchor = Some(self.panel().cursor);
+                if let Some(entry) = self.panel().current().cloned() {
+                    self.panel_mut().selected.insert(entry.path);
+                }
             }
             Action::VisualExit => {
                 self.visual_anchor = None;
+                self.panel_mut().selected.clear();
             }
             Action::Trash(n, up) => {
                 let indices = self.target_indices(n, up);
+                self.visual_anchor = None;
                 self.trash_indices(&indices);
             }
             Action::Yank(n, up) => {
@@ -1447,6 +1500,7 @@ impl App {
             Action::CopyDirUrl => self.copy_urls(true),
             Action::DeleteForever => {
                 let indices = self.target_indices(1, false);
+                self.visual_anchor = None;
                 self.delete_indices(&indices);
             }
             Action::Compress => self.compress(),
@@ -1541,6 +1595,19 @@ impl App {
             Motion::PageDown => (cursor + page * n).min(len - 1),
         };
         self.set_cursor(target);
+        if self.vim.mode == Mode::Visual {
+            if let Some(anchor) = self.visual_anchor {
+                let cur = self.panel().cursor;
+                let (lo, hi) = if anchor <= cur { (anchor, cur) } else { (cur, anchor) };
+                let panel = self.panel_mut();
+                panel.selected.clear();
+                for i in lo..=hi {
+                    if let Some(entry) = panel.entries.get(i) {
+                        panel.selected.insert(entry.path.clone());
+                    }
+                }
+            }
+        }
     }
 
     fn set_cursor(&mut self, idx: usize) {
@@ -1966,8 +2033,15 @@ impl App {
             self.shell_result = None;
             return;
         }
-        let name = cmd.split_whitespace().next().unwrap_or("");
-        if matches!(name, "open" | "split" | "cd") {
+        let mut parts = cmd.split_whitespace();
+        let name = parts.next().unwrap_or("");
+        let args: Vec<&str> = parts.collect();
+        let valid = match name {
+            "split" => args.is_empty(),
+            "open" | "cd" => args.len() == 1,
+            _ => false,
+        };
+        if valid {
             self.run_command(cmd);
             let ok = !self.message.as_ref().map(|m| m.error).unwrap_or(false);
             let text = self
@@ -1980,9 +2054,12 @@ impl App {
                 self.vim.start_input(crate::vim::Mode::Shell, String::new());
             }
         } else {
-            // Superfile SPF prompt only supports open/split/cd. Keep the prompt
-            // open and show a clear error instead of running an arbitrary shell cmd.
-            let text = format!("unknown SPF prompt command: {name} (use open/split/cd)");
+            let text = match name {
+                "split" => "split takes no arguments".to_string(),
+                "open" => format!("open needs exactly one path, received {}", args.len()),
+                "cd" => format!("cd needs exactly one path, received {}", args.len()),
+                _ => format!("Invalid spf command : {name}"),
+            };
             self.error(text.clone());
             self.shell_result = Some((false, text));
             if !self.cfg.shell_close_on_success {
@@ -2760,7 +2837,11 @@ impl App {
             "help" => {
                 self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo (restore in trash) · ctrl+r redo · J/K scroll · f preview · o sort menu · I metadata · / search · : command · s find · z zoxide · gg/gh/gc/gd/gt/gT/gr · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · ctrl+p processes · > SPF prompt · :!cmd shell · ? help");
             }
-            _ => self.error(format!("unknown command: {name}")),
+            _ => {
+                // Superfile's command line executes shell commands. Preserve our
+                // vim-style internal commands above, but fall back to shell.
+                self.run_shell(cmd);
+            }
         }
     }
 
@@ -3410,6 +3491,9 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
         (Action::PreviewScroll(d), Action::SelectExtend(_)) if *d != 0 && visual => true,
         // Superfile's default dotfile toggle uses '.'; honor it when configured.
         (Action::Repeat, Action::ToggleHidden) => true,
+        // A configured confirm key (e.g. space in vim-style hotkeys) should
+        // confirm instead of toggling selection.
+        (Action::ToggleSelect, Action::Enter) => true,
         // User-configured Superfile panel/focus/toggle/menu commands should beat
         // colliding vim scroll/search bindings (e.g. ctrl+d metadata, ctrl+f footer,
         // n new panel in vim-style superfile configs).
@@ -3450,6 +3534,7 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
             | Action::Refresh
             | Action::HistoryBack
             | Action::HistoryForward
+            | Action::VisualStart
             | Action::ConfirmTyping
             | Action::CancelTyping,
         ) => true,
@@ -3498,6 +3583,16 @@ mod tests {
         assert!(hotkey_override(
             &Action::Repeat,
             &Action::ToggleHidden,
+            false
+        ));
+        assert!(hotkey_override(
+            &Action::ToggleSelect,
+            &Action::Enter,
+            false
+        ));
+        assert!(hotkey_override(
+            &Action::CreateStart,
+            &Action::VisualStart,
             false
         ));
     }

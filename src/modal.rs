@@ -63,7 +63,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("s / z", "fd finder / zoxide"),
     ("ctrl+l / r", "refresh / rename"),
     ("q / Q", "quit (asks first while jobs run)"),
-    (":", "command line (:cd :open :split :sort :filter :e ... and :!cmd shell)"),
+    (":", "command line (:cd :open :split :sort :filter :e ...; other input runs in the shell)"),
     ("> / ctrl+p", "SPF prompt (open/split/cd) / focus the process bar"),
     ("ctrl+n / ctrl+w", "new panel (split) / close panel"),
     ("Tab / shift+Tab", "next / previous panel"),

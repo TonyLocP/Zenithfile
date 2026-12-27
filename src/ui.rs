@@ -1114,7 +1114,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             crate::vim::Mode::Search => "/",
             crate::vim::Mode::Rename => "rename: ",
             crate::vim::Mode::Create => "new: ",
-            crate::vim::Mode::Shell => "$ ",
+            crate::vim::Mode::Shell => "> ",
             crate::vim::Mode::Filter => "filter: ",
             _ => "",
         };
