@@ -2631,14 +2631,11 @@ impl App {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "archive".to_string());
-        let stem = archive_stem(&base)
-            .map(str::to_string)
-            .or_else(|| {
-                Path::new(&base)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-            })
-            .unwrap_or_else(|| "archive".to_string());
+        let stem = Path::new(&base)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.trim_matches('.').is_empty())
+            .unwrap_or_else(|| base.clone());
         let cwd = self.panel().cwd.clone();
         let dest = fs::unique_dest(&cwd, &format!("{stem}.zip"));
         let names: Vec<String> = paths

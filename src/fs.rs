@@ -186,10 +186,10 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
 
 pub fn human_size_with(bytes: u64, si: bool) -> String {
     let base = if si { 1000.0 } else { 1024.0 };
-    let units: [&str; 5] = if si {
-        ["B", "kB", "MB", "GB", "TB"]
+    let units: [&str; 7] = if si {
+        ["B", "kB", "MB", "GB", "TB", "PB", "EB"]
     } else {
-        ["B", "KiB", "MiB", "GiB", "TiB"]
+        ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
     };
     let mut v = bytes as f64;
     let mut unit = 0;
@@ -200,7 +200,7 @@ pub fn human_size_with(bytes: u64, si: bool) -> String {
     if unit == 0 {
         format!("{} B", bytes)
     } else {
-        format!("{:.1} {}", v, units[unit])
+        format!("{:.2} {}", v, units[unit])
     }
 }
 
@@ -390,7 +390,20 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> io::Result<()> {
 /// Copy a single path to an exact destination, creating parent directories only
 /// when the caller created them. Used to redo a paste.
 pub fn copy_to(src: &Path, dst: &Path) -> io::Result<()> {
-    if src.is_dir() {
+    let meta = fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(src)?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, dst)?;
+            return Ok(());
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = target;
+        }
+    }
+    if meta.is_dir() {
         copy_dir_recursive(src, dst)
     } else {
         fs::copy(src, dst)?;

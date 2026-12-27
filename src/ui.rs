@@ -390,7 +390,7 @@ fn draw_delete_confirm(
         return;
     }
     let pal = app.palette;
-    let width = 66u16.min(area.width.saturating_sub(4));
+    let width = 78u16.min(area.width.saturating_sub(4));
     let height = 9u16.min(area.height.saturating_sub(2));
     let popup = Rect::new(
         (area.width.saturating_sub(width)) / 2,
@@ -400,9 +400,9 @@ fn draw_delete_confirm(
     );
     frame.render_widget(Clear, popup);
     let title = if permanent {
-        " Permanently delete? "
+        " Are you sure you want to completely delete "
     } else {
-        " Move to trash? "
+        " Are you sure you want to move this to trash can "
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -421,7 +421,7 @@ fn draw_delete_confirm(
     let detail = if permanent {
         " This operation cannot be undone and your data will be completely lost."
     } else {
-        " This operation will move the selection to the trash can."
+        " This operation will move file or directory to trash can."
     };
     let lines = vec![
         Line::from(Span::styled(detail, Style::default().fg(pal.modal_fg))),
