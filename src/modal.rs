@@ -49,7 +49,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("e / E / :e", "edit the file, the cwd, or a path"),
     ("Y? cc cd cf cn cw", "copy path, dir, filename, stem, cwd"),
     ("cC cD", "copy file:// URL, directory URL"),
-    ("D", "delete permanently (no undo)"),
+    ("D", "delete permanently after confirmation (no undo)"),
     ("P", "pin or unpin the current directory"),
     ("ctrl+a / ctrl+e", "zip the selection / extract the archive"),
     ("F", "toggle the panel footer"),
@@ -80,11 +80,11 @@ impl MetaModal {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('I') => ModalOutcome::Close,
             KeyCode::Char('j') | KeyCode::Down => {
-                self.offset = (self.offset + 1).min(max);
+                self.offset = if self.offset >= max { 0 } else { self.offset + 1 };
                 ModalOutcome::None
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.offset = self.offset.saturating_sub(1);
+                self.offset = if self.offset == 0 { max } else { self.offset - 1 };
                 ModalOutcome::None
             }
             KeyCode::Char('g') | KeyCode::Home => {
@@ -109,6 +109,7 @@ impl SortModal {
         let max = SORT_OPTIONS.len() - 1;
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('o') => ModalOutcome::Close,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => ModalOutcome::Close,
             KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
                 self.cursor = (self.cursor + 1).min(max);
                 ModalOutcome::None
@@ -176,17 +177,22 @@ impl HelpModal {
         }
         let max = self.visible().len().saturating_sub(1);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => ModalOutcome::Close,
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::Enter => {
+                ModalOutcome::Close
+            }
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                ModalOutcome::Close
+            }
             KeyCode::Char('/') => {
                 self.filtering = true;
                 ModalOutcome::None
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                self.offset = (self.offset + 1).min(max);
+                self.offset = if self.offset >= max { 0 } else { self.offset + 1 };
                 ModalOutcome::None
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.offset = self.offset.saturating_sub(1);
+                self.offset = if self.offset == 0 { max } else { self.offset - 1 };
                 ModalOutcome::None
             }
             KeyCode::Char('d') | KeyCode::PageDown => {

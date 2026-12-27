@@ -334,6 +334,11 @@ pub struct Register {
     pub cut: bool,
 }
 
+pub struct DeleteConfirm {
+    paths: Vec<PathBuf>,
+    permanent: bool,
+}
+
 pub enum UndoOp {
     Trash(Vec<TrashItem>),
     Copy(Vec<(PathBuf, PathBuf)>),
@@ -438,6 +443,7 @@ pub struct App {
     pub history_index: usize,
     suppress_history: bool,
     quit_confirm: Option<bool>,
+    delete_confirm: Option<DeleteConfirm>,
     pub shell_result: Option<(bool, String)>,
     pub should_quit: bool,
 }
@@ -580,6 +586,7 @@ impl App {
             history_index: 0,
             suppress_history: false,
             quit_confirm: None,
+            delete_confirm: None,
             shell_result: None,
             should_quit: false,
         };
@@ -737,7 +744,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        if !cut && paths.iter().any(|p| p.is_dir() && cwd.starts_with(p)) {
+        if paths.iter().any(|p| p.is_dir() && cwd.starts_with(p)) {
             self.error("cannot paste a directory into itself");
             return;
         }
@@ -932,6 +939,33 @@ impl App {
             }
             return;
         }
+        if self.delete_confirm.is_some() {
+            let mut key = key;
+            if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+                match custom {
+                    Action::ConfirmTyping => {
+                        key.code = KeyCode::Enter;
+                        key.modifiers = KeyModifiers::empty();
+                    }
+                    Action::CancelTyping | Action::Quit => {
+                        key.code = KeyCode::Esc;
+                        key.modifiers = KeyModifiers::empty();
+                    }
+                    _ => {}
+                }
+            }
+            match key.code {
+                KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.execute_delete_confirm();
+                }
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
+                    self.delete_confirm = None;
+                    self.info("delete cancelled");
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.modal.is_some() {
             self.handle_modal_key(key);
             return;
@@ -1087,7 +1121,7 @@ impl App {
             _ => return,
         };
         const STEP: usize = 5;
-        if self.quit_confirm.is_some() {
+        if self.quit_confirm.is_some() || self.delete_confirm.is_some() {
             return;
         }
         if let Some(modal) = self.modal.as_mut() {
@@ -1168,6 +1202,19 @@ impl App {
             }
             return;
         }
+        let mapped = match self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+            Some(Action::Move(Motion::Up, _)) => Some(KeyCode::Char('k')),
+            Some(Action::Move(Motion::Down, _)) => Some(KeyCode::Char('j')),
+            Some(Action::Enter) => Some(KeyCode::Enter),
+            Some(Action::RenameStart) => Some(KeyCode::Char('r')),
+            Some(Action::SearchStart) => Some(KeyCode::Char('/')),
+            Some(Action::Quit) => Some(KeyCode::Char('q')),
+            _ => None,
+        };
+        let key = match mapped {
+            Some(code) => KeyEvent::new(code, KeyModifiers::empty()),
+            None => key,
+        };
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => self.sidebar.select_next(true),
             KeyCode::Char('k') | KeyCode::Up => self.sidebar.select_next(false),
@@ -1194,14 +1241,29 @@ impl App {
     }
 
     fn handle_jobs_key(&mut self, key: KeyEvent) {
+        let mapped = match self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+            Some(Action::Move(Motion::Up, _)) => Some(KeyCode::Char('k')),
+            Some(Action::Move(Motion::Down, _)) => Some(KeyCode::Char('j')),
+            _ => None,
+        };
+        let key = match mapped {
+            Some(code) => KeyEvent::new(code, KeyModifiers::empty()),
+            None => key,
+        };
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
-                if self.job_cursor + 1 < self.jobs.len() {
-                    self.job_cursor += 1;
+                if !self.jobs.is_empty() {
+                    self.job_cursor = (self.job_cursor + 1) % self.jobs.len();
                 }
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.job_cursor = self.job_cursor.saturating_sub(1);
+                if !self.jobs.is_empty() {
+                    self.job_cursor = if self.job_cursor == 0 {
+                        self.jobs.len() - 1
+                    } else {
+                        self.job_cursor - 1
+                    };
+                }
             }
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => self.focus_jobs = false,
             KeyCode::Enter => {
@@ -1214,6 +1276,46 @@ impl App {
     }
 
     fn handle_modal_key(&mut self, key: KeyEvent) {
+        let mut key = key;
+        if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+            let remap = match &self.modal {
+                Some(Modal::Sort(_)) => match custom {
+                    Action::Enter if key.code != KeyCode::Enter => Some(KeyCode::Enter),
+                    Action::OpenSort if key.code != KeyCode::Char('o') => {
+                        Some(KeyCode::Char('o'))
+                    }
+                    Action::Quit if key.code != KeyCode::Esc => Some(KeyCode::Esc),
+                    _ => None,
+                },
+                Some(Modal::Zoxide(_)) | Some(Modal::Find(_)) => match custom {
+                    Action::ConfirmTyping if key.code != KeyCode::Enter => Some(KeyCode::Enter),
+                    Action::CancelTyping if key.code != KeyCode::Esc => Some(KeyCode::Esc),
+                    _ => None,
+                },
+                Some(Modal::Help(h)) => {
+                    if h.filtering {
+                        match custom {
+                            Action::ConfirmTyping if key.code != KeyCode::Enter => Some(KeyCode::Enter),
+                            Action::CancelTyping if key.code != KeyCode::Esc => Some(KeyCode::Esc),
+                            _ => None,
+                        }
+                    } else {
+                        match custom {
+                            Action::Quit if key.code != KeyCode::Char('q') => Some(KeyCode::Char('q')),
+                            Action::Help if key.code != KeyCode::Char('?') => Some(KeyCode::Char('?')),
+                            Action::SearchStart if key.code != KeyCode::Char('/') => {
+                                Some(KeyCode::Char('/'))
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+                _ => None,
+            };
+            if let Some(code) = remap {
+                key = KeyEvent::new(code, KeyModifiers::empty());
+            }
+        }
         let outcome = match self.modal.as_mut() {
             Some(m) => m.handle_key(key),
             None => return,
@@ -1754,7 +1856,26 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        self.start_mutation(paths, JobKind::Trash);
+        self.request_delete(paths, false);
+    }
+
+    fn request_delete(&mut self, paths: Vec<PathBuf>, permanent: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        self.delete_confirm = Some(DeleteConfirm { paths, permanent });
+    }
+
+    fn execute_delete_confirm(&mut self) {
+        let Some(confirm) = self.delete_confirm.take() else {
+            return;
+        };
+        let kind = if confirm.permanent {
+            JobKind::Delete
+        } else {
+            JobKind::Trash
+        };
+        self.start_mutation(confirm.paths, kind);
     }
 
     fn toggle_select_all(&mut self) {
@@ -2042,6 +2163,7 @@ impl App {
             _ => false,
         };
         if valid {
+            self.message = None;
             self.run_command(cmd);
             let ok = !self.message.as_ref().map(|m| m.error).unwrap_or(false);
             let text = self
@@ -2050,7 +2172,7 @@ impl App {
                 .map(|m| m.text.clone())
                 .unwrap_or_else(|| format!("ran: {cmd}"));
             self.shell_result = Some((ok, text));
-            if !self.cfg.shell_close_on_success {
+            if !ok || !self.cfg.shell_close_on_success {
                 self.vim.start_input(crate::vim::Mode::Shell, String::new());
             }
         } else {
@@ -2062,9 +2184,7 @@ impl App {
             };
             self.error(text.clone());
             self.shell_result = Some((false, text));
-            if !self.cfg.shell_close_on_success {
-                self.vim.start_input(crate::vim::Mode::Shell, String::new());
-            }
+            self.vim.start_input(crate::vim::Mode::Shell, String::new());
         }
     }
 
@@ -2336,7 +2456,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        self.start_mutation(paths, JobKind::Delete);
+        self.request_delete(paths, true);
     }
 
     fn toggle_pin(&mut self) {
@@ -2547,6 +2667,12 @@ impl App {
 
     pub fn quit_prompt(&self) -> bool {
         self.quit_confirm.is_some()
+    }
+
+    pub fn delete_prompt(&self) -> Option<(bool, usize)> {
+        self.delete_confirm
+            .as_ref()
+            .map(|d| (d.permanent, d.paths.len()))
     }
 
     fn write_last_dir(&self) {

@@ -79,7 +79,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `f` | toggle the preview panel |
 | `F` | toggle the panel footer |
 | `v` | visual mode |
-| `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, `dG`, `dgg`, … |
+| `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, `dG`, `dgg`, … (`d` asks before moving to trash) |
 | `p` | paste (copy or move) |
 | `.` | repeat the last trash, cut or paste |
 | `u`, `ctrl+r` | undo, redo |
@@ -87,7 +87,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `a` | create a file, or a directory when the name ends with `/` |
 | `r` | rename |
 | `e`, `E` | open the file, or the current directory, in `editor` / `$EDITOR` |
-| `D` | delete permanently (no undo) |
+| `D` | delete permanently after confirmation (no undo) |
 | `P` | pin / unpin the current directory |
 | `/`, `n`, `N` | search |
 | `g/` | fuzzy-filter the panel (also `:filter <text>`); `Esc` clears it |

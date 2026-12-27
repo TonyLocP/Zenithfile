@@ -306,6 +306,83 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.quit_prompt() {
         draw_quit_confirm(frame, app, area);
     }
+    if let Some((permanent, count)) = app.delete_prompt() {
+        draw_delete_confirm(frame, app, area, permanent, count);
+    }
+}
+
+fn draw_delete_confirm(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    permanent: bool,
+    count: usize,
+) {
+    if area.width < 30 || area.height < 8 {
+        return;
+    }
+    let pal = app.palette;
+    let width = 66u16.min(area.width.saturating_sub(4));
+    let height = 9u16.min(area.height.saturating_sub(2));
+    let popup = Rect::new(
+        (area.width.saturating_sub(width)) / 2,
+        (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup);
+    let title = if permanent {
+        " Permanently delete? "
+    } else {
+        " Move to trash? "
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(app.border)
+        .border_style(Style::default().fg(pal.error))
+        .style(Style::default().bg(pal.modal_bg).fg(pal.modal_fg))
+        .title(Line::from(Span::styled(
+            title,
+            Style::default().fg(pal.error).add_modifier(Modifier::BOLD),
+        )));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height < 2 {
+        return;
+    }
+    let detail = if permanent {
+        " This operation cannot be undone and your data will be completely lost."
+    } else {
+        " This operation will move the selection to the trash can."
+    };
+    let lines = vec![
+        Line::from(Span::styled(detail, Style::default().fg(pal.modal_fg))),
+        Line::from(Span::styled(
+            format!(" {count} item(s) selected."),
+            Style::default().fg(pal.modal_fg),
+        )),
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                " (enter) Confirm ",
+                Style::default()
+                    .fg(pal.modal_confirm_fg)
+                    .bg(pal.modal_confirm_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                " (esc) Cancel ",
+                Style::default()
+                    .fg(pal.modal_cancel_fg)
+                    .bg(pal.modal_cancel_bg),
+            ),
+        ]),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),
+        inner,
+    );
 }
 
 fn draw_quit_confirm(frame: &mut Frame, app: &App, area: Rect) {
