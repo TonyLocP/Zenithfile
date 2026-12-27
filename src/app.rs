@@ -2180,37 +2180,100 @@ impl App {
             self.shell_result = None;
             return;
         }
-        let mut parts = cmd.split_whitespace();
-        let name = parts.next().unwrap_or("");
-        let args: Vec<&str> = parts.collect();
-        let valid = match name {
-            "split" => args.is_empty(),
-            "open" | "cd" => args.len() == 1,
-            _ => false,
+        let cwd = self.panel().cwd.clone();
+        let expanded = match resolve_prompt_substitutions(cmd, &cwd) {
+            Ok(value) => value,
+            Err(err) => return self.spf_prompt_error(format!("Failed during tokenization : {err}")),
         };
-        if valid {
-            self.message = None;
-            self.run_command(cmd);
-            let ok = !self.message.as_ref().map(|m| m.error).unwrap_or(false);
-            let text = self
-                .message
-                .as_ref()
-                .map(|m| m.text.clone())
-                .unwrap_or_else(|| format!("ran: {cmd}"));
-            self.shell_result = Some((ok, text));
-            if !ok || !self.cfg.shell_close_on_success {
-                self.vim.start_input(crate::vim::Mode::Shell, String::new());
+        let tokens = match tokenize_prompt(&expanded) {
+            Ok(tokens) => tokens,
+            Err(err) => return self.spf_prompt_error(format!("Failed during tokenization : {err}")),
+        };
+        if tokens.is_empty() {
+            self.shell_result = None;
+            return;
+        }
+        let name = tokens[0].as_str();
+        let args = &tokens[1..];
+        match name {
+            "split" => {
+                if !args.is_empty() {
+                    return self.spf_prompt_error(
+                        "split command should not be given arguments".to_string(),
+                    );
+                }
+                self.message = None;
+                self.new_panel();
             }
-        } else {
-            let text = match name {
-                "split" => "split takes no arguments".to_string(),
-                "open" => format!("open needs exactly one path, received {}", args.len()),
-                "cd" => format!("cd needs exactly one path, received {}", args.len()),
-                _ => format!("Invalid spf command : {name}"),
-            };
-            self.error(text.clone());
-            self.shell_result = Some((false, text));
+            "cd" | "open" => {
+                if args.len() != 1 {
+                    return self.spf_prompt_error(format!(
+                        "{name} command needs exactly one argument, received {}",
+                        args.len()
+                    ));
+                }
+                let target = self.resolve_arg(&args[0]);
+                self.message = None;
+                if name == "cd" {
+                    self.cd_to(target);
+                } else {
+                    self.open_in_new_panel(target);
+                }
+            }
+            _ => return self.spf_prompt_error(format!("Invalid spf command : {name}")),
+        }
+        let ok = !self.message.as_ref().map(|m| m.error).unwrap_or(false);
+        let text = self
+            .message
+            .as_ref()
+            .map(|m| m.text.clone())
+            .unwrap_or_else(|| format!("ran: {cmd}"));
+        self.shell_result = Some((ok, text));
+        if !ok || !self.cfg.shell_close_on_success {
             self.vim.start_input(crate::vim::Mode::Shell, String::new());
+        }
+    }
+
+    fn spf_prompt_error(&mut self, text: String) {
+        self.error(text.clone());
+        self.shell_result = Some((false, text));
+        self.vim.start_input(crate::vim::Mode::Shell, String::new());
+    }
+
+    fn cd_to(&mut self, target: PathBuf) {
+        if target.is_file() {
+            let name = target
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let parent = target
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.panel().cwd.clone());
+            self.goto_path(parent, Some(&name));
+        } else if target.is_dir() {
+            self.goto_path(target, None);
+        } else {
+            self.error(format!("not a directory: {}", target.display()));
+        }
+    }
+
+    fn open_in_new_panel(&mut self, target: PathBuf) {
+        if target.is_dir() {
+            self.new_panel_at(target);
+        } else if target.is_file() {
+            let name = target
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let parent = target
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.panel().cwd.clone());
+            self.new_panel_at(parent);
+            self.reload_panel(Some(&name));
+        } else {
+            self.error(format!("path not found: {}", target.display()));
         }
     }
 
@@ -2916,15 +2979,7 @@ impl App {
             "!" | "sh" | "shell" => self.run_shell(&rest),
             "cd" => {
                 let target = self.resolve_arg(&rest);
-                if target.is_file() {
-                    let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| self.panel().cwd.clone());
-                    self.goto_path(parent, Some(&name));
-                } else if target.is_dir() {
-                    self.goto_path(target, None);
-                } else {
-                    self.error(format!("not a directory: {}", target.display()));
-                }
+                self.cd_to(target);
             }
             "open" => {
                 if rest.is_empty() {
@@ -2932,32 +2987,14 @@ impl App {
                     return;
                 }
                 let target = self.resolve_arg(&rest);
-                if target.is_dir() {
-                    self.new_panel_at(target);
-                } else if target.is_file() {
-                    let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| self.panel().cwd.clone());
-                    self.new_panel_at(parent);
-                    self.reload_panel(Some(&name));
-                } else {
-                    self.error(format!("path not found: {}", target.display()));
-                }
+                self.open_in_new_panel(target);
             }
             "split" => {
                 if rest.is_empty() {
                     self.new_panel();
                 } else {
                     let target = self.resolve_arg(&rest);
-                    if target.is_dir() {
-                        self.new_panel_at(target);
-                    } else if target.is_file() {
-                        let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                        let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| self.panel().cwd.clone());
-                        self.new_panel_at(parent);
-                        self.reload_panel(Some(&name));
-                    } else {
-                        self.error(format!("path not found: {}", target.display()));
-                    }
+                    self.open_in_new_panel(target);
                 }
             }
             "filter" => {
@@ -3685,6 +3722,102 @@ fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {
 /// Custom hotkeys are additive, but explicit Superfile-configured commands
 /// should win over colliding vim defaults when the user chose that key.
 /// Core vim editing/motion semantics still win for unconfigured keys.
+/// Superfile's prompt tokenizer: respects single/double quotes and backslash
+/// escapes for quotes, backslash and space.
+fn tokenize_prompt(command: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut buffer = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for r in command.chars() {
+        if escaped {
+            match r {
+                '"' | '\'' | '\\' | ' ' => buffer.push(r),
+                _ => {
+                    buffer.push('\\');
+                    buffer.push(r);
+                }
+            }
+            escaped = false;
+        } else if r == '\\' {
+            escaped = true;
+        } else if quote.is_none() && (r == '"' || r == '\'') {
+            quote = Some(r);
+        } else if quote == Some(r) {
+            tokens.push(std::mem::take(&mut buffer));
+            quote = None;
+        } else if r.is_whitespace() && quote.is_none() {
+            if !buffer.is_empty() {
+                tokens.push(std::mem::take(&mut buffer));
+            }
+        } else {
+            buffer.push(r);
+        }
+    }
+    if escaped || quote.is_some() {
+        return Err("unmatched quotes or escape characters in command".to_string());
+    }
+    if !buffer.is_empty() {
+        tokens.push(buffer);
+    }
+    Ok(tokens)
+}
+
+/// Replace `${VAR}` with the environment value and `$(cmd)` with the shell
+/// output, matching Superfile's SPF prompt substitutions.
+fn resolve_prompt_substitutions(command: &str, cwd: &Path) -> Result<String, String> {
+    let runes: Vec<char> = command.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < runes.len() {
+        if i + 1 < runes.len()
+            && runes[i] == '$'
+            && (runes[i + 1] == '{' || runes[i + 1] == '(')
+        {
+            let open = runes[i + 1];
+            let close = if open == '{' { '}' } else { ')' };
+            let mut depth = 1;
+            let mut j = i + 2;
+            while j < runes.len() && depth != 0 {
+                if runes[j] == open {
+                    depth += 1;
+                } else if runes[j] == close {
+                    depth -= 1;
+                }
+                if depth != 0 {
+                    j += 1;
+                }
+            }
+            if j >= runes.len() {
+                return Err(format!("could not find matching {close} for {open}"));
+            }
+            let token: String = runes[i + 2..j].iter().collect();
+            if open == '{' {
+                match std::env::var(&token) {
+                    Ok(value) => out.push_str(&value),
+                    Err(_) => return Err(format!("env var {token} not found")),
+                }
+            } else {
+                let output = Command::new("sh")
+                    .arg("-c")
+                    .arg(&token)
+                    .current_dir(cwd)
+                    .output()
+                    .map_err(|e| {
+                        format!("could not execute shell substitution command : {token} : {e}")
+                    })?;
+                let text = String::from_utf8_lossy(&output.stdout);
+                out.push_str(text.trim_end());
+            }
+            i = j + 1;
+        } else {
+            out.push(runes[i]);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
 fn validate_create_name(name: &str) -> Result<(), String> {
     if name == "." || name == ".." {
         return Err("file name cannot be '.' or '..'".to_string());
@@ -3844,6 +3977,28 @@ mod tests {
         assert!(validate_create_name("..").is_err());
         assert!(validate_create_name("a/.").is_err());
         assert!(validate_create_name("a/..").is_err());
+    }
+
+    #[test]
+    fn prompt_tokenizer_matches_superfile() {
+        assert_eq!(
+            tokenize_prompt("open \"my dir\"").unwrap(),
+            vec!["open".to_string(), "my dir".to_string()]
+        );
+        assert_eq!(
+            tokenize_prompt("cd 'a b/c'").unwrap(),
+            vec!["cd".to_string(), "a b/c".to_string()]
+        );
+        assert_eq!(
+            tokenize_prompt("open my\\ dir").unwrap(),
+            vec!["open".to_string(), "my dir".to_string()]
+        );
+        assert!(tokenize_prompt("open \"unterminated").is_err());
+        assert!(tokenize_prompt("open trailing\\").is_err());
+        assert_eq!(
+            resolve_prompt_substitutions("open $(printf hi)", Path::new("/tmp")).unwrap(),
+            "open hi"
+        );
     }
 
     #[test]
