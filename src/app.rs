@@ -354,6 +354,8 @@ pub struct ExternalLaunch {
     /// Shell prompt commands capture their output and keep the TUI on screen;
     /// editors suspend the TUI so they can use the terminal interactively.
     pub capture: bool,
+    /// FZF runs interactively and returns the chosen path on stdout.
+    pub fzf_select: bool,
 }
 
 pub struct Message {
@@ -421,8 +423,13 @@ pub struct App {
     pub sidebar: Sidebar,
     pub focus_sidebar: bool,
     pub sidebar_rename: Option<(PathBuf, String)>,
+    pub show_footer: bool,
     pub focus_jobs: bool,
     pub job_cursor: usize,
+    pub focus_meta: bool,
+    pub meta_offset: usize,
+    pub meta_cache_path: Option<PathBuf>,
+    pub meta_cache: Vec<(String, String)>,
     pub modal: Option<Modal>,
     pub registers: HashMap<char, Register>,
     pub unnamed: Option<Register>,
@@ -503,14 +510,11 @@ impl App {
         };
         cwd = cwd.canonicalize().unwrap_or(cwd);
         let panel_cwd = cwd.clone();
-        let mut cfg = loaded.config;
+        let cfg = loaded.config;
         if cfg.transparent_background {
             palette = palette.transparent();
         }
-        cfg.show_panel_footer_info = config::read_bool_file(
-            &config::toggle_footer_file(),
-            cfg.show_panel_footer_info,
-        );
+        let show_footer = config::read_bool_file(&config::toggle_footer_file(), true);
         let show_hidden = config::read_bool_file(
             &config::data_dir().join("toggleDotFile"),
             false,
@@ -565,8 +569,13 @@ impl App {
             sidebar,
             focus_sidebar: false,
             sidebar_rename: None,
+            show_footer,
             focus_jobs: false,
             job_cursor: 0,
+            focus_meta: false,
+            meta_offset: 0,
+            meta_cache_path: None,
+            meta_cache: Vec::new(),
             modal: None,
             registers: HashMap::new(),
             unnamed: None,
@@ -1012,6 +1021,10 @@ impl App {
                 self.handle_jobs_key(key);
                 return;
             }
+            if self.focus_meta {
+                self.handle_meta_key(key);
+                return;
+            }
             if self.focus_sidebar {
                 self.handle_sidebar_key(key);
                 return;
@@ -1165,6 +1178,14 @@ impl App {
             }
             return;
         }
+        if self.focus_meta {
+            if up {
+                self.meta_offset = self.meta_offset.saturating_sub(STEP);
+            } else {
+                self.meta_offset = self.meta_offset.saturating_add(STEP);
+            }
+            return;
+        }
         if self.focus_sidebar {
             for _ in 0..STEP {
                 self.sidebar.select_next(!up);
@@ -1265,6 +1286,38 @@ impl App {
                 }
             }
             KeyCode::Char('q') => self.request_quit(false),
+            _ => {}
+        }
+    }
+
+    fn handle_meta_key(&mut self, key: KeyEvent) {
+        let mapped = match self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+            Some(Action::Move(Motion::Up, _)) => Some(KeyCode::Char('k')),
+            Some(Action::Move(Motion::Down, _)) => Some(KeyCode::Char('j')),
+            _ => None,
+        };
+        let key = match mapped {
+            Some(code) => KeyEvent::new(code, KeyModifiers::empty()),
+            None => key,
+        };
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.meta_offset = self.meta_offset.saturating_add(1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.meta_offset = self.meta_offset.saturating_sub(1);
+            }
+            KeyCode::PageDown | KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.meta_offset = self.meta_offset.saturating_add(10);
+            }
+            KeyCode::PageUp | KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.meta_offset = self.meta_offset.saturating_sub(10);
+            }
+            KeyCode::PageDown => self.meta_offset = self.meta_offset.saturating_add(10),
+            KeyCode::PageUp => self.meta_offset = self.meta_offset.saturating_sub(10),
+            KeyCode::Char('g') | KeyCode::Home => self.meta_offset = 0,
+            KeyCode::Char('G') | KeyCode::End => self.meta_offset = usize::MAX / 2,
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => self.focus_meta = false,
             _ => {}
         }
     }
@@ -1597,6 +1650,7 @@ impl App {
                     self.modal = Some(Modal::zoxide());
                 }
             }
+            Action::Fzf => self.start_fzf(),
             Action::ToggleSelect => {
                 if let Some(entry) = self.panel().current() {
                     let path = entry.path.clone();
@@ -1642,6 +1696,18 @@ impl App {
             Action::GotoHome => self.goto_checked(config::home_dir()),
             Action::GotoConfig => self.goto_checked(config::home_dir().join(".config")),
             Action::GotoDownloads => self.goto_checked(config::home_dir().join("Downloads")),
+            Action::GotoProjects => {
+                let home = config::home_dir();
+                let projects = home.join("Projects");
+                let pictures = home.join("Pictures");
+                if projects.is_dir() {
+                    self.goto_checked(projects);
+                } else if pictures.is_dir() {
+                    self.goto_checked(pictures);
+                } else {
+                    self.goto_checked(home);
+                }
+            }
             Action::GotoTmp => self.goto_checked(PathBuf::from("/tmp")),
             Action::GotoTrash => {
                 let dir = config::trash_dir();
@@ -1669,12 +1735,16 @@ impl App {
             Action::Extract => self.extract(),
             Action::PinDir => self.toggle_pin(),
             Action::ToggleFooter => {
-                self.cfg.show_panel_footer_info = !self.cfg.show_panel_footer_info;
+                self.show_footer = !self.show_footer;
                 let _ = config::write_bool_file(
                     &config::toggle_footer_file(),
-                    self.cfg.show_panel_footer_info,
+                    self.show_footer,
                 );
-                self.info(if self.cfg.show_panel_footer_info {
+                if !self.show_footer {
+                    self.focus_jobs = false;
+                    self.focus_meta = false;
+                }
+                self.info(if self.show_footer {
                     "footer shown"
                 } else {
                     "footer hidden"
@@ -1692,14 +1762,34 @@ impl App {
             Action::SortTime(rev) => self.set_sort(fs::SortKey::Time, rev),
             Action::SortExt(rev) => self.set_sort(fs::SortKey::Ext, rev),
             Action::SortNatural(rev) => self.set_sort(fs::SortKey::Natural, rev),
-            Action::FocusSidebar => self.focus_sidebar = true,
+            Action::FocusSidebar => {
+                self.focus_sidebar = true;
+                self.focus_jobs = false;
+                self.focus_meta = false;
+            }
+            Action::FocusMetadata => {
+                if !self.show_footer {
+                    self.error("footer is hidden");
+                } else {
+                    self.focus_meta = !self.focus_meta;
+                    if self.focus_meta {
+                        self.focus_jobs = false;
+                        self.focus_sidebar = false;
+                        self.meta_offset = 0;
+                    }
+                }
+            }
             Action::FocusJobs => {
-                if !self.cfg.show_panel_footer_info {
+                if !self.show_footer {
                     self.error("footer is hidden");
                 } else if self.jobs.is_empty() {
                     self.error("no processes");
                 } else {
                     self.focus_jobs = !self.focus_jobs;
+                    if self.focus_jobs {
+                        self.focus_meta = false;
+                        self.focus_sidebar = false;
+                    }
                     self.job_cursor = 0;
                 }
             }
@@ -1716,9 +1806,7 @@ impl App {
                 }
             }
             Action::OpenMeta => {
-                if !self.cfg.show_panel_footer_info {
-                    self.error("footer is hidden");
-                } else if self.modal.is_none() && self.panel().current().is_some() {
+                if self.modal.is_none() && self.panel().current().is_some() {
                     self.modal = Some(Modal::meta());
                 }
             }
@@ -2315,6 +2403,67 @@ impl App {
         }
     }
 
+    fn start_fzf(&mut self) {
+        if self.modal.is_some() {
+            return;
+        }
+        for tool in ["fzf", "fd"] {
+            let ok = Command::new(tool)
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !ok {
+                self.error(format!("{tool} not available (install {tool})"));
+                return;
+            }
+        }
+        let cwd = self.panel().cwd.clone();
+        let hidden = if self.show_hidden { " --hidden" } else { "" };
+        let script = format!(
+            "fd --color never{hidden} --type f --type d | fzf --reverse --prompt='fzf> '"
+        );
+        self.pending_launch = Some(ExternalLaunch {
+            program: "sh".to_string(),
+            args: vec!["-c".to_string(), script],
+            cwd: Some(cwd),
+            capture: false,
+            fzf_select: true,
+        });
+    }
+
+    /// Called by the main loop after interactive fzf returns its selection.
+    pub fn fzf_finished(&mut self, output: String) {
+        let selected = output.trim();
+        if selected.is_empty() {
+            return;
+        }
+        let cwd = self.panel().cwd.clone();
+        let selected_path = PathBuf::from(selected);
+        let path = if selected_path.is_absolute() {
+            selected_path
+        } else {
+            cwd.join(selected_path)
+        };
+        if path.is_dir() {
+            self.goto_path(path, None);
+        } else if path.is_file() {
+            let name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let parent = path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or(cwd);
+            self.goto_path(parent, Some(&name));
+        } else {
+            self.error(format!("fzf selection not found: {}", path.display()));
+        }
+    }
+
     fn run_shell(&mut self, cmd: &str) {
         let cmd = cmd.trim();
         if cmd.is_empty() {
@@ -2326,6 +2475,7 @@ impl App {
             args: vec!["-c".to_string(), cmd.to_string()],
             cwd: Some(cwd),
             capture: true,
+            fzf_select: false,
         });
         self.shell_result = Some((true, format!("running: {cmd}")));
     }
@@ -2860,6 +3010,7 @@ impl App {
             args,
             cwd: None,
             capture: false,
+            fzf_select: false,
         });
     }
 
@@ -3109,7 +3260,7 @@ impl App {
                 }
             }
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo (restore in trash) · ctrl+r redo · J/K scroll · f preview · o sort menu · I metadata · / search · : command · s find · z zoxide · gg/gh/gc/gd/gt/gT/gr · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · ctrl+p processes · > SPF prompt · :!cmd shell · ? help");
+                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo (restore in trash) · ctrl+r redo · J/K scroll · f preview · o sort menu · I metadata · / search · : command · s fd · z zoxide · Z fzf · gh home · gc config · gd downloads · gp projects · gt trash · gT /tmp · gr / · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · ctrl+p processes · ctrl+d metadata · > SPF prompt · :!cmd shell · ? help");
             }
             _ => {
                 // Superfile's command line executes shell commands. Preserve our
@@ -3908,6 +4059,7 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
             _,
             Action::FocusSidebar
             | Action::FocusJobs
+            | Action::FocusMetadata
             | Action::OpenMeta
             | Action::ToggleFooter
             | Action::TogglePreview

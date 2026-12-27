@@ -1,7 +1,7 @@
 use crate::app::{App, PreviewKind, SidebarRow};
 use crate::fs::{self, Entry};
 use crate::modal::Modal;
-use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
@@ -247,59 +247,57 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
 
-    let jobs_h = app.jobs.len().min(4) as u16;
-    let info_h = if app.cfg.show_panel_footer_info && area.height > 8 {
-        1
+    let footer_h = if app.show_footer && area.height >= 12 {
+        footer_content_height(area.height) + 2
     } else {
         0
     };
-    let chunks = Layout::vertical([
-        Constraint::Min(3),
-        Constraint::Length(jobs_h),
-        Constraint::Length(info_h),
-        Constraint::Length(1),
-    ])
-    .split(area);
-    let body = chunks[0];
-    let jobs = chunks[1];
-    let info = chunks[2];
-    let status = chunks[3];
+    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(footer_h)]).split(area);
+    let main_area = chunks[0];
+    let footer_area = chunks[1];
 
-    let mut content_area = body;
-    if app.cfg.sidebar_width > 0 && body.width >= 64 {
-        let sidebar_w = (app.cfg.sidebar_width + 2).min(body.width / 3).max(7);
-        let cols = Layout::horizontal([Constraint::Length(sidebar_w), Constraint::Min(10)]).split(body);
+    let mut content_area = main_area;
+    if app.cfg.sidebar_width > 0 && main_area.width >= 60 {
+        let sidebar_w = (app.cfg.sidebar_width + 2).min(main_area.width / 3).max(7);
+        let cols = Layout::horizontal([Constraint::Length(sidebar_w), Constraint::Min(10)]).split(main_area);
         draw_sidebar(frame, app, cols[0]);
         content_area = cols[1];
     }
 
     if app.preview_open && content_area.width >= 40 {
-        let cols = if app.cfg.file_preview_width == 0 {
-            // Superfile: 0 means the preview is as wide as the file panel.
-            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .split(content_area)
+        let panels = app.panels.len().max(1) as u16;
+        let preview_w = if app.cfg.file_preview_width == 0 {
+            content_area.width / (panels + 1)
         } else {
-            let ratio = app.cfg.file_preview_width.clamp(2, 10);
-            let preview_w = (content_area.width / ratio)
-                .max(15)
-                .min(content_area.width.saturating_sub(20));
-            Layout::horizontal([Constraint::Min(20), Constraint::Length(preview_w)])
-                .split(content_area)
+            content_area.width / app.cfg.file_preview_width.clamp(2, 10)
         };
+        let preview_w = preview_w
+            .max(15)
+            .min(content_area.width.saturating_sub(20));
+        let cols = Layout::horizontal([Constraint::Min(20), Constraint::Length(preview_w)])
+            .split(content_area);
         draw_panels(frame, app, cols[0]);
         draw_preview(frame, app, cols[1]);
     } else {
         draw_panels(frame, app, content_area);
     }
 
-    draw_status(frame, app, status);
-    if jobs_h > 0 {
-        draw_jobs(frame, app, jobs);
-    }
-    if info_h > 0 {
-        draw_footer_info(frame, app, info);
+    if footer_h > 0 {
+        draw_footer(frame, app, footer_area);
     }
 
+    if app.modal.is_none() && !app.vim.is_input_mode() {
+        draw_toast(frame, app, main_area);
+    }
+    if matches!(
+        app.vim.mode,
+        crate::vim::Mode::Command
+            | crate::vim::Mode::Shell
+            | crate::vim::Mode::Rename
+            | crate::vim::Mode::Create
+    ) {
+        draw_input_prompt(frame, app, area);
+    }
     if app.modal.is_some() {
         draw_modal(frame, app, area);
     }
@@ -312,6 +310,193 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some((old, new)) = app.rename_prompt() {
         draw_rename_confirm(frame, app, area, &old, &new);
     }
+}
+
+fn footer_content_height(height: u16) -> u16 {
+    if height < 30 {
+        6
+    } else if height < 35 {
+        7
+    } else if height < 40 {
+        8
+    } else if height < 45 {
+        9
+    } else {
+        10
+    }
+}
+
+fn take_width(s: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in s.chars() {
+        let w = ch.to_string().width();
+        if used + w > width {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
+}
+
+fn truncate_middle(s: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if str_width(s) <= width {
+        return s.to_string();
+    }
+    if width <= 3 {
+        return ".".repeat(width);
+    }
+    let budget = width - 3;
+    let left = budget / 2;
+    let right = budget - left;
+    let head: String = s.chars().take(left).collect();
+    let mut tail: Vec<char> = s.chars().rev().take(right).collect();
+    tail.reverse();
+    format!("{head}...{}", tail.into_iter().collect::<String>())
+}
+
+fn paint_border_top(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    color: Color,
+    bg: Color,
+    title: Option<&str>,
+) {
+    if area.width < 3 || area.height == 0 {
+        return;
+    }
+    let inner = area.width.saturating_sub(2) as usize;
+    if inner == 0 {
+        return;
+    }
+    let top = &app.cfg.border_top;
+    let mut text = String::new();
+    if let Some(title) = title {
+        if !title.is_empty() && inner >= 5 {
+            let shown = take_width(title, inner.saturating_sub(4));
+            let tw = str_width(&shown);
+            let mut remaining = inner.saturating_sub(4 + tw);
+            if remaining > 1 {
+                text.push_str(top);
+                remaining -= 1;
+            }
+            text.push_str(&app.cfg.border_middle_right);
+            text.push(' ');
+            text.push_str(&shown);
+            text.push(' ');
+            text.push_str(&app.cfg.border_middle_left);
+            text.push_str(&top.repeat(remaining));
+        } else {
+            text.push_str(&top.repeat(inner));
+        }
+    } else {
+        text.push_str(&top.repeat(inner));
+    }
+    let text = take_width(&text, inner);
+    let buf = frame.buffer_mut();
+    buf.set_stringn(
+        area.x + 1,
+        area.y,
+        &text,
+        inner,
+        Style::default().fg(color).bg(bg),
+    );
+}
+
+fn paint_border_bottom(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    color: Color,
+    bg: Color,
+    items: &[String],
+) {
+    if area.width < 3 || area.height == 0 {
+        return;
+    }
+    let inner = area.width.saturating_sub(2) as usize;
+    if inner == 0 {
+        return;
+    }
+    let bottom = &app.cfg.border_bottom;
+    let mut text = String::new();
+    if !items.is_empty() && inner >= items.len() * 4 {
+        let avail = (inner / items.len()).saturating_sub(3);
+        let mut info = String::new();
+        for item in items {
+            let shown = take_width(item, avail);
+            info.push_str(&app.cfg.border_middle_right);
+            info.push_str(&shown);
+            info.push_str(&app.cfg.border_middle_left);
+            info.push_str(bottom);
+        }
+        let used = str_width(&info);
+        if used <= inner {
+            text.push_str(&bottom.repeat(inner - used));
+            text.push_str(&info);
+        } else {
+            text.push_str(&bottom.repeat(inner));
+        }
+    } else {
+        text.push_str(&bottom.repeat(inner));
+    }
+    let text = take_width(&text, inner);
+    let buf = frame.buffer_mut();
+    buf.set_stringn(
+        area.x + 1,
+        area.y + area.height - 1,
+        &text,
+        inner,
+        Style::default().fg(color).bg(bg),
+    );
+}
+
+fn paint_divider_row(frame: &mut Frame, rect: Rect, app: &App, color: Color, bg: Color) {
+    if rect.width < 2 || rect.height == 0 {
+        return;
+    }
+    let style = Style::default().fg(color).bg(bg);
+    let buf = frame.buffer_mut();
+    buf.set_stringn(rect.x, rect.y, &app.cfg.border_middle_left, 1, style);
+    let inner = rect.width.saturating_sub(2) as usize;
+    if inner > 0 {
+        let fill = take_width(&app.cfg.border_top.repeat(inner), inner);
+        buf.set_stringn(rect.x + 1, rect.y, &fill, inner, style);
+    }
+    buf.set_stringn(
+        rect.x + rect.width - 1,
+        rect.y,
+        &app.cfg.border_middle_right,
+        1,
+        style,
+    );
+}
+
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let mut line = String::new();
+        let mut used = 0;
+        for ch in raw.chars() {
+            let w = ch.to_string().width();
+            if used + w > width && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            line.push(ch);
+            used += w;
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 fn draw_rename_confirm(frame: &mut Frame, app: &App, area: Rect, old: &str, new: &str) {
@@ -520,26 +705,6 @@ fn draw_quit_confirm(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn panel_title(app: &App, width: u16, idx: usize) -> Line<'static> {
-    let pal = app.palette;
-    let path = app.panels[idx].cwd.display().to_string();
-    let available = width.saturating_sub(6) as usize;
-    let mut spans = Vec::new();
-    if app.cfg.nerdfont {
-        spans.push(Span::styled(
-            format!(" {} ", DIR_ICON),
-            Style::default().fg(pal.top_dir_icon),
-        ));
-    } else {
-        spans.push(Span::raw(" "));
-    }
-    spans.push(Span::styled(
-        truncate_start(&path, available),
-        Style::default().fg(pal.top_path),
-    ));
-    Line::from(spans)
-}
-
 fn draw_panels(frame: &mut Frame, app: &mut App, area: Rect) {
     let n = app.panels.len();
     if n <= 1 {
@@ -641,26 +806,139 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
         .borders(Borders::ALL)
         .border_set(app.border)
         .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(pal.panel_bg).fg(pal.panel_fg))
-        .title(panel_title(app, area.width, idx));
+        .style(Style::default().bg(pal.panel_bg).fg(pal.panel_fg));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let filter_bar = {
-        let text = if active && app.vim.mode == crate::vim::Mode::Filter {
-            app.vim.input.as_str()
-        } else {
-            app.panels[idx].filter.as_str()
-        };
-        let show = !text.is_empty() || (active && app.vim.mode == crate::vim::Mode::Filter);
-        if show && inner.height > 2 {
-            Some((text.to_string(), active && app.vim.mode == crate::vim::Mode::Filter))
-        } else {
-            None
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    // Top path line, separated from the entries by a divider row (Superfile layout).
+    let pending = if active { app.vim.pending_display() } else { String::new() };
+    let icon_w = if app.cfg.nerdfont { 3 } else { 1 };
+    let pending_w = if pending.is_empty() { 0 } else { str_width(&pending) + 1 };
+    let path_budget = (inner.width as usize).saturating_sub(icon_w + pending_w);
+    let path = app.panels[idx].cwd.display().to_string();
+    let shown_path = truncate_start(&path, path_budget);
+    let mut path_spans = Vec::new();
+    if app.cfg.nerdfont {
+        path_spans.push(Span::styled(
+            format!(" {} ", DIR_ICON),
+            Style::default().fg(pal.top_dir_icon).bg(pal.panel_bg),
+        ));
+    } else {
+        path_spans.push(Span::raw(" "));
+    }
+    path_spans.push(Span::styled(
+        shown_path.clone(),
+        Style::default().fg(pal.top_path).bg(pal.panel_bg),
+    ));
+    if !pending.is_empty() {
+        let used = icon_w + str_width(&shown_path);
+        let pad = (inner.width as usize).saturating_sub(used + str_width(&pending));
+        if pad > 0 {
+            path_spans.push(Span::raw(" ".repeat(pad)));
         }
+        path_spans.push(Span::styled(
+            pending,
+            Style::default().fg(pal.cursor).bg(pal.panel_bg).add_modifier(Modifier::BOLD),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(path_spans)).style(Style::default().bg(pal.panel_bg)),
+        Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: 1,
+        },
+    );
+    let bottom = inner.y + inner.height;
+    let mut y = inner.y + 1;
+    if y < bottom {
+        paint_divider_row(
+            frame,
+            Rect {
+                x: area.x,
+                y,
+                width: area.width,
+                height: 1,
+            },
+            app,
+            border_color,
+            pal.panel_bg,
+        );
+        y += 1;
+    }
+
+    let search_typing = active && app.vim.mode == crate::vim::Mode::Search;
+    let search_text = if search_typing {
+        app.vim.input.as_str()
+    } else if active {
+        app.search_query.as_deref().unwrap_or("")
+    } else {
+        ""
     };
-    let bar_h = usize::from(filter_bar.is_some());
+    if (!search_text.is_empty() || search_typing) && y < bottom {
+        let mut spans = vec![
+            Span::styled(" /", Style::default().fg(pal.hint).bg(pal.panel_bg)),
+            Span::styled(
+                search_text.to_string(),
+                Style::default().fg(pal.modal_fg).bg(pal.panel_bg),
+            ),
+        ];
+        if search_typing {
+            spans.push(Span::styled("\u{2588}", Style::default().fg(pal.cursor)));
+            let x = inner.x
+                + (2 + str_width(search_text)).min(inner.width.saturating_sub(1) as usize) as u16;
+            frame.set_cursor_position(Position::new(x, y));
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.panel_bg)),
+            Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+        y += 1;
+    }
+
+    let filter_typing = active && app.vim.mode == crate::vim::Mode::Filter;
+    let filter_text = if filter_typing {
+        app.vim.input.as_str()
+    } else {
+        app.panels[idx].filter.as_str()
+    };
+    if (!filter_text.is_empty() || filter_typing) && y < bottom {
+        let mut spans = vec![
+            Span::styled(" /", Style::default().fg(pal.hint).bg(pal.panel_bg)),
+            Span::styled(
+                filter_text.to_string(),
+                Style::default().fg(pal.correct).bg(pal.panel_bg),
+            ),
+        ];
+        if filter_typing {
+            spans.push(Span::styled("\u{2588}", Style::default().fg(pal.cursor)));
+            let x = inner.x
+                + (2 + str_width(filter_text)).min(inner.width.saturating_sub(1) as usize) as u16;
+            frame.set_cursor_position(Position::new(x, y));
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.panel_bg)),
+            Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+        y += 1;
+    }
+
     let columns = panel_columns(app, inner.width);
-    let list_h = (inner.height as usize).saturating_sub(bar_h);
+    let list_h = bottom.saturating_sub(y) as usize;
     let header_h = if columns.is_empty() || list_h == 0 { 0 } else { 1 };
     let entries_h = list_h.saturating_sub(header_h);
 
@@ -681,45 +959,23 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
         }
     }
 
-    if inner.height == 0 || inner.width == 0 {
-        return;
-    }
-
     let select_icons =
         app.cfg.show_select_icons && app.cfg.nerdfont && !app.panels[idx].selected.is_empty();
-    let prefix_w = if app.cfg.nerdfont { 3 } else { 1 } + if select_icons { 2 } else { 0 };
+    let icon_prefix = if app.cfg.nerdfont { 2 } else { 1 };
+    let prefix_w = 2 + icon_prefix + if select_icons { 2 } else { 0 };
     let extra_total: usize = columns.iter().map(|c| c.width() + 2).sum();
     let name_width = (inner.width as usize).saturating_sub(prefix_w + extra_total);
     let panel = &app.panels[idx];
-
-    if let Some((text, typing)) = &filter_bar {
-        let mut spans = vec![
-            Span::styled(" /", Style::default().fg(pal.hint)),
-            Span::styled(text.clone(), Style::default().fg(pal.correct)),
-        ];
-        if *typing {
-            spans.push(Span::styled("\u{2588}", Style::default().fg(pal.cursor)));
-        }
-        let line = Line::from(spans);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(pal.panel_bg)),
-            Rect {
-                x: inner.x,
-                y: inner.y,
-                width: inner.width,
-                height: 1,
-            },
-        );
-    }
 
     if header_h == 1 {
         let mut head = String::new();
         head.push_str(&" ".repeat(prefix_w));
         head.push_str("Name");
-        let used = 4usize;
-        if name_width > used {
-            head.push_str(&" ".repeat(name_width - used));
+        let used = prefix_w + 4;
+        if name_width > 4 {
+            head.push_str(&" ".repeat(name_width - 4));
         }
+        let _ = used;
         for col in &columns {
             head.push_str("  ");
             head.push_str(&format!("{:>width$}", col.header(), width = col.width()));
@@ -732,7 +988,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
             Paragraph::new(line).style(Style::default().bg(pal.panel_bg)),
             Rect {
                 x: inner.x,
-                y: inner.y + bar_h as u16,
+                y,
                 width: inner.width,
                 height: 1,
             },
@@ -741,7 +997,7 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
 
     let list_area = Rect {
         x: inner.x,
-        y: inner.y + (bar_h + header_h) as u16,
+        y: y + header_h as u16,
         width: inner.width,
         height: entries_h as u16,
     };
@@ -750,12 +1006,19 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
         let text = panel
             .error
             .clone()
-            .unwrap_or_else(|| "empty".to_string());
+            .unwrap_or_else(|| "No such file or directory".to_string());
         let line = Line::from(Span::styled(
-            format!(" {}", truncate_end(&text, inner.width.saturating_sub(1) as usize)),
-            Style::default().fg(pal.cancel),
+            format!(
+                " {} {}",
+                "\u{f530}",
+                truncate_end(&text, inner.width.saturating_sub(3) as usize)
+            ),
+            Style::default().fg(pal.panel_fg).bg(pal.panel_bg),
         ));
-        frame.render_widget(Paragraph::new(line).style(Style::default().bg(pal.panel_bg)), list_area);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(pal.panel_bg)),
+            list_area,
+        );
     } else if entries_h > 0 {
         let end = (panel.offset + entries_h).min(panel.entries.len());
         let mut lines: Vec<Line> = Vec::with_capacity(end.saturating_sub(panel.offset));
@@ -764,24 +1027,29 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
             let (icon, icon_color) = icon_for(entry, &pal, app.cfg.nerdfont);
             let is_cursor = i == panel.cursor;
             let is_selected = panel.selected.contains(&entry.path);
-            let mut style = Style::default().fg(pal.panel_fg).bg(pal.panel_bg);
-            if is_selected {
-                style = style.fg(pal.correct);
-            }
-            if is_cursor {
-                style = Style::default()
+            let base = if is_selected {
+                Style::default()
                     .fg(pal.item_selected_fg)
                     .bg(pal.item_selected_bg)
-                    .add_modifier(Modifier::BOLD);
-            }
-            let mut spans = vec![Span::raw(" ")];
-            if app.cfg.nerdfont {
-                spans.push(Span::styled(
-                    icon,
-                    Style::default().fg(icon_color).bg(style.bg.unwrap_or(pal.panel_bg)),
-                ));
-                spans.push(Span::raw(" "));
-            }
+            } else {
+                Style::default().fg(pal.panel_fg).bg(pal.panel_bg)
+            };
+            let row_bg = base.bg.unwrap_or(pal.panel_bg);
+            let cursor_glyph = if is_cursor
+                && !(active
+                    && matches!(
+                        app.vim.mode,
+                        crate::vim::Mode::Search | crate::vim::Mode::Filter
+                    ))
+            {
+                "\u{f054}"
+            } else {
+                " "
+            };
+            let mut spans = vec![Span::styled(
+                format!("{cursor_glyph} "),
+                Style::default().fg(pal.cursor).bg(row_bg),
+            )];
             if select_icons {
                 let mark = if is_selected {
                     "\u{f0856}"
@@ -790,15 +1058,24 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
                 };
                 spans.push(Span::styled(
                     format!("{mark} "),
-                    Style::default().fg(pal.correct).bg(style.bg.unwrap_or(pal.panel_bg)),
+                    Style::default().fg(pal.correct).bg(row_bg),
                 ));
+            }
+            if app.cfg.nerdfont {
+                spans.push(Span::styled(
+                    icon,
+                    Style::default().fg(icon_color).bg(row_bg),
+                ));
+                spans.push(Span::raw(" "));
+            } else {
+                spans.push(Span::raw(" "));
             }
             match &search {
                 Some(q) if !q.is_empty() => {
-                    let hi = style.fg(pal.sidebar_sel_fg).add_modifier(Modifier::BOLD);
-                    spans.extend(highlight_name(&entry.name, q, style, hi));
+                    let hi = base.fg(pal.sidebar_sel_fg).add_modifier(Modifier::BOLD);
+                    spans.extend(highlight_name(&entry.name, q, base, hi));
                 }
-                _ => spans.push(Span::styled(truncate_end(&entry.name, name_width), style)),
+                _ => spans.push(Span::styled(truncate_end(&entry.name, name_width), base)),
             }
             let used = if search.as_ref().is_some_and(|q| !q.is_empty()) {
                 name_width
@@ -811,8 +1088,12 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
             for col in &columns {
                 spans.push(Span::raw("  "));
                 spans.push(Span::styled(
-                    format!("{:>width$}", col.value(entry, app.cfg.file_size_use_si), width = col.width()),
-                    style,
+                    format!(
+                        "{:>width$}",
+                        col.value(entry, app.cfg.file_size_use_si),
+                        width = col.width()
+                    ),
+                    base,
                 ));
             }
             lines.push(Line::from(spans));
@@ -823,93 +1104,80 @@ fn draw_panel(frame: &mut Frame, app: &mut App, area: Rect, idx: usize) {
         );
     }
 
-    // Superfile renders sort/mode/cursor information inside the bottom border.
-    if area.height >= 3 {
-        let mode = if app.vim.mode == crate::vim::Mode::Visual {
-            ("\u{f0c8}", "Visual".to_string())
-        } else if !panel.selected.is_empty() {
-            ("\u{f01bd}", format!("Select ({})", panel.selected.len()))
+    let len = panel.entries.len();
+    let cursor = format!(
+        "{}/{}",
+        if len == 0 { 0 } else { panel.cursor + 1 },
+        len
+    );
+    let sort_name = match panel.sort {
+        fs::SortKey::Name => "Name",
+        fs::SortKey::Size => "Size",
+        fs::SortKey::Time => "Date",
+        fs::SortKey::Ext => "Type",
+        fs::SortKey::Natural => "Natural",
+    };
+    let sort_icon = if panel.reverse {
+        if app.cfg.nerdfont { "\u{f0dd}" } else { "v" }
+    } else if app.cfg.nerdfont {
+        "\u{f0de}"
+    } else {
+        "^"
+    };
+    let (mode_icon, mode_label) = if app.vim.mode == crate::vim::Mode::Visual {
+        ("\u{f0c8}", "Visual".to_string())
+    } else if !panel.selected.is_empty() {
+        ("\u{f01bd}", format!("Select ({})", panel.selected.len()))
+    } else {
+        ("\u{f0208}", "Browser".to_string())
+    };
+    let info_items: Vec<String> = if app.cfg.show_panel_footer_info {
+        let mut items = if app.cfg.nerdfont {
+            vec![
+                format!("{sort_icon} {sort_name}"),
+                format!("{mode_icon} {mode_label}"),
+                cursor.clone(),
+            ]
         } else {
-            ("\u{f0208}", "Browser".to_string())
+            vec![
+                format!("{sort_icon} {sort_name}"),
+                mode_label.clone(),
+                cursor.clone(),
+            ]
         };
-        let len = panel.entries.len();
-        let cursor = format!(
-            "{}/{}",
-            if len == 0 { 0 } else { panel.cursor + 1 },
-            len
-        );
-        let info = if app.cfg.show_panel_footer_info {
-            let sort = match panel.sort {
-                fs::SortKey::Name => "Name",
-                fs::SortKey::Size => "Size",
-                fs::SortKey::Time => "Date",
-                fs::SortKey::Ext => "Type",
-                fs::SortKey::Natural => "Natural",
-            };
-            let arrow = if panel.reverse {
-                if app.cfg.nerdfont { "\u{f0dd}" } else { "v" }
-            } else if app.cfg.nerdfont {
-                "\u{f0de}"
-            } else {
-                "^"
-            };
-            if app.cfg.nerdfont {
-                format!(" {arrow} {sort}  {} {}  {cursor} ", mode.0, mode.1)
-            } else {
-                format!(" {arrow} {sort}  {}  {cursor} ", mode.1)
-            }
-        } else {
-            format!(" {cursor} ")
-        };
-        let max_w = area.width.saturating_sub(2) as usize;
-        let info = truncate_end(&info, max_w);
-        let width = str_width(&info) as u16;
-        if width > 0 {
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    info,
-                    Style::default().fg(pal.footer_fg).bg(pal.panel_bg),
-                )))
-                .alignment(Alignment::Right)
-                .style(Style::default().bg(pal.panel_bg)),
-                Rect {
-                    x: area.x + 1,
-                    y: area.y + area.height - 1,
-                    width: area.width.saturating_sub(2),
-                    height: 1,
-                },
-            );
+        let avail = (inner.width as usize / items.len()).saturating_sub(3);
+        if items.iter().any(|item| str_width(item) > avail) && app.cfg.nerdfont {
+            items = vec![
+                sort_icon.to_string(),
+                mode_icon.to_string(),
+                cursor.clone(),
+            ];
         }
-    }
+        items
+    } else {
+        vec![cursor]
+    };
+    paint_border_bottom(frame, area, app, border_color, pal.panel_bg, &info_items);
 }
 
 fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     let pal = app.palette;
-    let borders = if app.cfg.enable_file_preview_border {
-        Borders::ALL
+    let inner = if app.cfg.enable_file_preview_border {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(app.border)
+            .border_style(Style::default().fg(pal.panel_border))
+            .style(Style::default().bg(pal.panel_bg).fg(pal.panel_fg));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        inner
     } else {
-        Borders::LEFT
+        area
     };
-    let block = Block::default()
-        .borders(borders)
-        .border_set(app.border)
-        .border_style(Style::default().fg(pal.panel_border))
-        .style(Style::default().bg(pal.panel_bg).fg(pal.panel_fg));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
-    let content = if !app.cfg.enable_file_preview_border && inner.height > 1 {
-        Rect {
-            x: inner.x,
-            y: inner.y + 1,
-            width: inner.width,
-            height: inner.height - 1,
-        }
-    } else {
-        inner
-    };
+    let content = inner;
     let width = content.width.saturating_sub(1) as usize;
     app.preview_view_height = content.height as usize;
     app.preview_view_width = content.width as usize;
@@ -989,25 +1257,32 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let pal = app.palette;
+    let border_color = if app.focus_sidebar {
+        pal.sidebar_border_active
+    } else {
+        pal.sidebar_border
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_set(app.border)
-        .border_style(Style::default().fg(if app.focus_sidebar {
-            pal.sidebar_title
-        } else {
-            pal.sidebar_border
-        }))
+        .border_style(Style::default().fg(border_color))
         .style(Style::default().bg(pal.sidebar_bg).fg(pal.sidebar_fg));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
+    let bg = pal.sidebar_bg;
     let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        " \u{e6ad} superfile",
+        Style::default().fg(pal.sidebar_title).bg(bg),
+    )));
+    lines.push(Line::from(""));
     if let Some((_, name)) = &app.sidebar_rename {
         lines.push(Line::from(vec![
-            Span::styled(" rename ", Style::default().fg(pal.error)),
-            Span::styled(name.clone(), Style::default().fg(pal.sidebar_fg)),
+            Span::styled(" rename ", Style::default().fg(pal.error).bg(bg)),
+            Span::styled(name.clone(), Style::default().fg(pal.sidebar_fg).bg(bg)),
         ]));
     }
     if app.sidebar.filter_input || !app.sidebar.filter.is_empty() {
@@ -1015,14 +1290,17 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled(
                 " /",
-                Style::default().fg(if active { pal.cursor } else { pal.sidebar_title }),
+                Style::default()
+                    .fg(if active { pal.cursor } else { pal.sidebar_title })
+                    .bg(bg),
             ),
             Span::styled(
                 app.sidebar.filter.clone(),
-                Style::default().fg(pal.sidebar_fg),
+                Style::default().fg(pal.sidebar_fg).bg(bg),
             ),
         ]));
     }
+    let current_cwd = app.panel().cwd.clone();
     let indices = app.sidebar.visible_indices();
     for i in indices {
         if lines.len() >= inner.height as usize {
@@ -1033,339 +1311,559 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         };
         match row {
             SidebarRow::Header { icon, title } => {
+                if lines.last().is_some_and(|line| !line.spans.is_empty()) {
+                    lines.push(Line::from(""));
+                }
+                if lines.len() >= inner.height as usize {
+                    break;
+                }
                 let prefix = if app.cfg.nerdfont {
                     format!(" {} {} ", icon, title)
                 } else {
                     format!(" {} ", title)
                 };
                 let prefix_w = str_width(&prefix);
-                let dashes = inner.width.saturating_sub(prefix_w as u16) as usize;
+                let dashes = (inner.width as usize).saturating_sub(prefix_w);
                 lines.push(Line::from(vec![
-                    Span::styled(prefix, Style::default().fg(pal.sidebar_title)),
+                    Span::styled(prefix, Style::default().fg(pal.sidebar_title).bg(bg)),
                     Span::styled(
-                        app.cfg.border_top.repeat(dashes),
-                        Style::default().fg(pal.sidebar_divider),
+                        truncate_end(
+                            &app.cfg.border_top.repeat(dashes),
+                            dashes,
+                        ),
+                        Style::default().fg(pal.sidebar_divider).bg(bg),
                     ),
                 ]));
+                if lines.len() < inner.height as usize {
+                    lines.push(Line::from(""));
+                }
             }
-            SidebarRow::Item { icon, label, .. } => {
-                let selected = app.focus_sidebar && i == app.sidebar.cursor;
-                let label_style = if selected {
+            SidebarRow::Item {
+                icon,
+                label,
+                path,
+            } => {
+                let is_current = *path == current_cwd;
+                let is_cursor = app.focus_sidebar && i == app.sidebar.cursor;
+                let label_style = if is_current {
                     Style::default()
                         .fg(pal.sidebar_sel_fg)
                         .bg(pal.sidebar_sel_bg)
-                        .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(pal.sidebar_fg).bg(pal.sidebar_bg)
+                    Style::default().fg(pal.sidebar_fg).bg(bg)
                 };
-                let icon_style = if selected {
-                    Style::default().fg(pal.sidebar_sel_fg).bg(pal.sidebar_sel_bg)
+                let cursor_glyph = if is_cursor && !app.sidebar.filter_input {
+                    "\u{f054}"
                 } else {
-                    Style::default().fg(pal.dir_icon).bg(pal.sidebar_bg)
+                    " "
                 };
-                let room = inner.width.saturating_sub(4) as usize;
-                let mut spans = vec![Span::raw(" ")];
+                let mut spans = vec![Span::styled(
+                    format!("{cursor_glyph} "),
+                    Style::default()
+                        .fg(pal.cursor)
+                        .bg(label_style.bg.unwrap_or(bg)),
+                )];
                 if app.cfg.nerdfont {
-                    spans.push(Span::styled(*icon, icon_style));
-                    spans.push(Span::raw(" "));
+                    spans.push(Span::styled(
+                        format!("{icon} "),
+                        label_style,
+                    ));
+                } else {
+                    spans.push(Span::styled(" ", label_style));
                 }
+                let used = 2 + if app.cfg.nerdfont { 2 } else { 1 };
+                let room = (inner.width as usize).saturating_sub(used);
                 spans.push(Span::styled(truncate_end(label, room), label_style));
                 lines.push(Line::from(spans));
             }
         }
     }
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(pal.sidebar_bg)),
+        Paragraph::new(lines).style(Style::default().bg(bg)),
         inner,
     );
 }
 
-fn draw_footer_info(frame: &mut Frame, app: &App, area: Rect) {
-    if area.width < 12 || area.height == 0 {
-        return;
-    }
+fn footer_box(frame: &mut Frame, app: &App, area: Rect, title: &str, color: Color) -> Rect {
     let pal = app.palette;
-    let third = (area.width / 3) as usize;
-    let process = if app.jobs.is_empty() {
-        "process: idle".to_string()
-    } else {
-        let job = app.jobs.get(app.job_cursor).unwrap_or(&app.jobs[0]);
-        format!(
-            "process: {} {}/{}",
-            job.label, job.done, job.total
-        )
-    };
-    let metadata = match app.panel().current() {
-        Some(entry) => format!(
-            "meta: {} {}",
-            entry.name,
-            fs::human_size_with(entry.size, app.cfg.file_size_use_si)
-        ),
-        None => "meta: none".to_string(),
-    };
-    let register_count = app.registers.len() + usize::from(app.unnamed.is_some());
-    let clipboard = if let Some(reg) = app.unnamed.as_ref() {
-        format!(
-            "clip: {} item(s){}",
-            reg.paths.len(),
-            if reg.cut { " cut" } else { " copied" }
-        )
-    } else if register_count > 0 {
-        format!("clip: {register_count} named register(s)")
-    } else {
-        "clip: empty".to_string()
-    };
-
-    let base = Style::default().fg(pal.footer_fg).bg(pal.footer_bg);
-    let selected = Style::default()
-        .fg(pal.item_selected_fg)
-        .bg(pal.item_selected_bg)
-        .add_modifier(Modifier::BOLD);
-    let meta_selected = matches!(app.modal, Some(Modal::Meta(_)));
-    let spans = vec![
-        Span::styled(
-            truncate_end(&process, third.saturating_sub(1)),
-            if app.focus_jobs { selected } else { base },
-        ),
-        Span::styled(" │ ", base),
-        Span::styled(
-            truncate_end(&metadata, third.saturating_sub(1)),
-            if meta_selected { selected } else { base },
-        ),
-        Span::styled(" │ ", base),
-        Span::styled(truncate_end(&clipboard, third.saturating_sub(1)), base),
-    ];
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(base), area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(app.border)
+        .border_style(Style::default().fg(color))
+        .style(Style::default().bg(pal.footer_bg).fg(pal.footer_fg));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    paint_border_top(frame, area, app, color, pal.footer_bg, Some(title));
+    inner
 }
 
-fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
-    if area.width == 0 || area.height == 0 {
+fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.width < 12 || area.height < 4 {
         return;
     }
+    let w = area.width / 3;
+    let last = area.width.saturating_sub(w.saturating_mul(2));
+    let cols = Layout::horizontal([
+        Constraint::Length(w),
+        Constraint::Length(w),
+        Constraint::Length(last),
+    ])
+    .split(area);
+    draw_footer_processes(frame, app, cols[0]);
+    draw_footer_metadata(frame, app, cols[1]);
+    draw_footer_clipboard(frame, app, cols[2]);
+}
+
+fn draw_footer_processes(frame: &mut Frame, app: &App, area: Rect) {
     let pal = app.palette;
-    let bar_w = (area.width as usize / 6).clamp(8, 24);
+    let color = if app.focus_jobs {
+        pal.footer_border_active
+    } else {
+        pal.footer_border
+    };
+    let inner = footer_box(frame, app, area, "Processes", color);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let bg = pal.footer_bg;
+    let base = Style::default().fg(pal.footer_fg).bg(bg);
     let mut lines = Vec::new();
-    for job in app.jobs.iter().take(area.height as usize) {
-        let frac = if job.total == 0 {
-            0.0
-        } else {
-            job.done as f64 / job.total as f64
-        };
-        let filled = ((frac * bar_w as f64).round() as usize).min(bar_w);
-        let bar = format!(
-            "{}{}",
-            "\u{2588}".repeat(filled),
-            "\u{2591}".repeat(bar_w - filled)
-        );
-        let prefix = format!(" {} ", job.label);
-        let counter = format!(" {}/{} ", job.done, job.total);
-        let used = str_width(&prefix) + bar_w + str_width(&counter);
-        let path_budget = (area.width as usize).saturating_sub(used + 1);
-        let path = truncate_start(&job.path, path_budget);
-        lines.push(Line::from(vec![
-            Span::styled(prefix, Style::default().fg(pal.top_path)),
-            Span::styled(bar, Style::default().fg(pal.correct)),
-            Span::styled(counter, Style::default().fg(pal.footer_fg)),
-            Span::styled(path, Style::default().fg(pal.footer_fg)),
-        ]));
-        if app.focus_jobs && lines.len() - 1 == app.job_cursor {
-            let line = lines.pop().unwrap_or_default();
-            lines.push(line.style(
-                Style::default()
-                    .bg(pal.item_selected_bg)
-                    .fg(pal.item_selected_fg)
-                    .add_modifier(Modifier::BOLD),
-            ));
+    if app.jobs.is_empty() {
+        lines.push(Line::from(""));
+        if inner.height > 1 {
+            lines.push(Line::from(Span::styled(" \u{f530} No processes running", base)));
+        }
+    } else {
+        let bar_w = inner.width.saturating_sub(3).max(4) as usize;
+        let name_w = (inner.width as usize).saturating_sub(3);
+        for (idx, job) in app.jobs.iter().enumerate() {
+            if lines.len() + 2 > inner.height as usize {
+                break;
+            }
+            let is_cursor = idx == app.job_cursor;
+            let cursor_text = if is_cursor { "┃ " } else { "  " };
+            let cursor_style = Style::default().fg(pal.cursor).bg(bg);
+            let detail = if job.path.is_empty() {
+                format!("{}/{}", job.done, job.total)
+            } else {
+                job.path.clone()
+            };
+            let title = format!("{} {}", job.label, detail);
+            lines.push(Line::from(vec![
+                Span::styled(cursor_text, cursor_style),
+                Span::styled(truncate_end(&title, name_w), base),
+            ]));
+            if lines.len() < inner.height as usize {
+                let frac = if job.total == 0 {
+                    0.0
+                } else {
+                    job.done as f64 / job.total as f64
+                };
+                let filled = ((frac * bar_w as f64).round() as usize).min(bar_w);
+                let bar = format!(
+                    "{}{}",
+                    "\u{2588}".repeat(filled),
+                    "\u{2591}".repeat(bar_w - filled)
+                );
+                lines.push(Line::from(vec![
+                    Span::styled(cursor_text, cursor_style),
+                    Span::styled(bar, Style::default().fg(pal.correct).bg(bg)),
+                ]));
+            }
+            if lines.len() < inner.height as usize {
+                lines.push(Line::from(""));
+            }
         }
     }
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(pal.footer_bg).fg(pal.footer_fg)),
+        Paragraph::new(lines).style(Style::default().bg(bg).fg(pal.footer_fg)),
+        inner,
+    );
+    if !app.jobs.is_empty() {
+        let idx = app.job_cursor.min(app.jobs.len() - 1) + 1;
+        paint_border_bottom(
+            frame,
+            area,
+            app,
+            color,
+            bg,
+            &[format!("{idx}/{}", app.jobs.len())],
+        );
+    }
+}
+
+fn draw_footer_metadata(frame: &mut Frame, app: &mut App, area: Rect) {
+    let pal = app.palette;
+    let color = if app.focus_meta {
+        pal.footer_border_active
+    } else {
+        pal.footer_border
+    };
+    let inner = footer_box(frame, app, area, "Metadata", color);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let bg = pal.footer_bg;
+    let data = meta_lines(app);
+    if data.is_empty() {
+        let mut lines = vec![Line::from("")];
+        if inner.height > 1 {
+            lines.push(Line::from(Span::styled(
+                " No metadata present",
+                Style::default().fg(pal.footer_fg).bg(bg),
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(bg)),
+            inner,
+        );
+        return;
+    }
+    let len = data.len();
+    let max_off = len.saturating_sub(1);
+    if app.meta_offset > max_off {
+        app.meta_offset = max_off;
+    }
+    let start = app.meta_offset;
+    let view_width = inner.width.saturating_sub(1) as usize;
+    let max_key = data.iter().map(|(key, _)| str_width(key)).max().unwrap_or(0);
+    let mut key_len = max_key;
+    let mut value_len = view_width.saturating_sub(key_len);
+    if value_len < view_width / 2 {
+        value_len = view_width / 2;
+        key_len = view_width.saturating_sub(value_len);
+    }
+    let mut lines = Vec::new();
+    for (key, value) in data.iter().skip(start).take(inner.height as usize) {
+        let key = truncate_middle(key, key_len);
+        let value = truncate_middle(value, value_len);
+        let line = format!("{key:<width$} {value}", width = key_len);
+        lines.push(Line::from(Span::styled(
+            truncate_end(&line, inner.width as usize),
+            Style::default().fg(pal.footer_fg).bg(bg),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(bg).fg(pal.footer_fg)),
+        inner,
+    );
+    paint_border_bottom(
+        frame,
         area,
+        app,
+        color,
+        bg,
+        &[format!("{}/{}", start + 1, len)],
     );
 }
 
-fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
-    if area.width == 0 {
+fn draw_footer_clipboard(frame: &mut Frame, app: &App, area: Rect) {
+    let pal = app.palette;
+    let color = pal.footer_border;
+    let inner = footer_box(frame, app, area, "Clipboard", color);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let bg = pal.footer_bg;
+    let base = Style::default().fg(pal.footer_fg).bg(bg);
+    let paths: &[std::path::PathBuf] = app
+        .unnamed
+        .as_ref()
+        .map(|reg| reg.paths.as_slice())
+        .unwrap_or(&[]);
+    if paths.is_empty() {
+        let mut lines = vec![Line::from("")];
+        if inner.height > 1 {
+            lines.push(Line::from(Span::styled(
+                " \u{f530} No content in clipboard",
+                base,
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(bg)),
+            inner,
+        );
+        return;
+    }
+    let mut lines = Vec::new();
+    for path in paths.iter().take(inner.height as usize) {
+        let meta = std::fs::symlink_metadata(path).ok();
+        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        let is_link = meta
+            .as_ref()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let entry = Entry {
+            name,
+            path: path.clone(),
+            is_dir,
+            is_symlink: is_link,
+            size: 0,
+            modified: None,
+            mode: 0,
+        };
+        let (icon, icon_color) = icon_for(&entry, &pal, app.cfg.nerdfont);
+        let icon_part = if app.cfg.nerdfont {
+            format!("{icon} ")
+        } else {
+            String::new()
+        };
+        let icon_w = str_width(&icon_part);
+        let text = truncate_start(
+            &path.display().to_string(),
+            (inner.width as usize).saturating_sub(icon_w + 1),
+        );
+        lines.push(Line::from(vec![
+            Span::styled(" ", base),
+            Span::styled(icon_part, Style::default().fg(icon_color).bg(bg)),
+            Span::styled(text, base),
+        ]));
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(bg)),
+        inner,
+    );
+}
+
+fn draw_toast(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(msg) = app.message() else {
+        return;
+    };
+    if area.width < 12 || area.height < 4 {
         return;
     }
     let pal = app.palette;
-    let mode = app.vim.mode.label();
-    let mode_color = match app.vim.mode {
-        crate::vim::Mode::Normal => pal.cursor,
-        crate::vim::Mode::Visual => pal.item_selected_fg,
-        crate::vim::Mode::Command => pal.top_path,
-        crate::vim::Mode::Search => pal.correct,
-        crate::vim::Mode::Rename => pal.error,
-        crate::vim::Mode::Create => pal.correct,
-        crate::vim::Mode::Shell => pal.top_path,
-        crate::vim::Mode::Filter => pal.hint,
-    };
-    let mut right = String::new();
-    let pending = app.vim.pending_display();
-    if !pending.is_empty() {
-        right.push_str(&pending);
-        right.push(' ');
+    let max_w = area.width.saturating_sub(4).min(64) as usize;
+    let wrapped = wrap_text(&msg.text, max_w.saturating_sub(4));
+    if wrapped.is_empty() {
+        return;
     }
-    if let Some(q) = &app.search_query {
-        right.push('/');
-        right.push_str(q);
-        right.push(' ');
-    }
-    let panel_filter = &app.panels[app.active].filter;
-    if !panel_filter.is_empty() {
-        right.push_str("filter:");
-        right.push_str(panel_filter);
-        right.push(' ');
-    }
-    if app.focus_sidebar {
-        right.push_str("SIDEBAR ");
-    }
-    if let Some((ok, result)) = &app.shell_result {
-        right.push_str(if *ok { "ok: " } else { "err: " });
-        right.push_str(&result.chars().take(96).collect::<String>());
-        right.push(' ');
-    }
-    right.push_str(&format!(
-        "{}/{} ",
-        if app.panels[app.active].entries.is_empty() {
-            0
-        } else {
-            app.panels[app.active].cursor + 1
-        },
-        app.panels[app.active].entries.len()
-    ));
-    let right_w = str_width(&right);
-    let left_budget = area.width.saturating_sub(right_w as u16) as usize;
-
-    let mut left_spans = vec![
-        Span::styled(
-            format!(" {} ", mode),
-            Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-    ];
-    let input_mode = matches!(
-        app.vim.mode,
-        crate::vim::Mode::Command
-            | crate::vim::Mode::Search
-            | crate::vim::Mode::Rename
-            | crate::vim::Mode::Create
-            | crate::vim::Mode::Shell
-            | crate::vim::Mode::Filter
-    );
-    if input_mode {
-        let prompt = match app.vim.mode {
-            crate::vim::Mode::Command => ":",
-            crate::vim::Mode::Search => "/",
-            crate::vim::Mode::Rename => "rename: ",
-            crate::vim::Mode::Create => "new: ",
-            crate::vim::Mode::Shell => "> ",
-            crate::vim::Mode::Filter => "filter: ",
-            _ => "",
-        };
-        let budget = (area.width as usize).saturating_sub(str_width(mode) + 2 + str_width(prompt));
-        let (shown, cursor_col) =
-            visible_input(&app.vim.input, app.vim.input_cursor(), budget);
-        left_spans.push(Span::styled(
-            prompt.to_string(),
-            Style::default().fg(pal.top_path),
-        ));
-        left_spans.push(Span::styled(shown, Style::default().fg(pal.modal_fg)));
-        let x = area.x + (str_width(mode) + 2 + str_width(prompt) + cursor_col) as u16;
-        frame.set_cursor_position(Position::new(
-            x.min(area.right().saturating_sub(1)),
-            area.y,
-        ));
-    } else if let Some(msg) = app.message() {
-        left_spans.push(Span::styled(
-            msg.text.clone(),
-            Style::default().fg(if msg.error { pal.error } else { pal.correct }),
-        ));
+    let text_w = wrapped.iter().map(|l| str_width(l)).max().unwrap_or(0);
+    let width = (text_w + 4).min(max_w).max(6) as u16;
+    let height = (wrapped.len().min(area.height.saturating_sub(3) as usize) + 2) as u16;
+    let x = area.x + area.width.saturating_sub(width) / 2;
+    let y = area.y + area.height.saturating_sub(height + 1);
+    let popup = Rect::new(x, y, width, height);
+    let color = if msg.error {
+        pal.error
     } else {
-        let cwd = app.panels[app.active].cwd.display().to_string();
-        left_spans.push(Span::styled(
-            truncate_start(&cwd, left_budget.saturating_sub(str_width(mode) + 3)),
-            Style::default().fg(pal.footer_fg),
-        ));
-    }
-    let style = Style::default().bg(pal.footer_bg).fg(pal.footer_fg);
+        pal.modal_border
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(app.border)
+        .border_style(Style::default().fg(color))
+        .style(Style::default().bg(pal.modal_bg).fg(pal.modal_fg));
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    let lines: Vec<Line> = wrapped
+        .into_iter()
+        .take(inner.height as usize)
+        .map(|line| {
+            Line::from(Span::styled(
+                format!(" {line}"),
+                Style::default()
+                    .fg(if msg.error { pal.error } else { pal.modal_fg })
+                    .bg(pal.modal_bg),
+            ))
+        })
+        .collect();
     frame.render_widget(
-        Paragraph::new(Line::from(left_spans)).style(style),
-        Rect { height: 1, ..area },
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            right,
-            Style::default().fg(pal.sidebar_title).bg(pal.footer_bg),
-        )))
-        .alignment(Alignment::Right)
-        .style(style),
-        Rect { height: 1, ..area },
+        Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),
+        inner,
     );
 }
 
-fn meta_lines(app: &App) -> Vec<(String, String)> {
+fn draw_input_prompt(frame: &mut Frame, app: &App, area: Rect) {
+    if area.width < 20 || area.height < 5 {
+        return;
+    }
+    let pal = app.palette;
+    let mode = app.vim.mode;
+    let (title, prompt) = match mode {
+        crate::vim::Mode::Command => ("Command", ": "),
+        crate::vim::Mode::Shell => ("Shell", "> "),
+        crate::vim::Mode::Rename => ("Rename", "rename: "),
+        crate::vim::Mode::Create => ("Create", "new: "),
+        _ => ("Input", ""),
+    };
+    let width = ((area.width as u32 * 60 / 100) as u16)
+        .clamp(24, 76)
+        .min(area.width.saturating_sub(4));
+    let shell_line = usize::from(mode == crate::vim::Mode::Shell && app.shell_result.is_some());
+    let height = (3 + shell_line) as u16;
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    let popup = Rect::new(x, y, width, height);
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(app.border)
+        .border_style(Style::default().fg(pal.modal_border))
+        .style(Style::default().bg(pal.modal_bg).fg(pal.modal_fg));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    paint_border_top(frame, popup, app, pal.modal_border, pal.modal_bg, Some(title));
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let budget = (inner.width as usize).saturating_sub(str_width(prompt) + 1);
+    let (shown, cursor_col) = visible_input(&app.vim.input, app.vim.input_cursor(), budget);
+    let spans = vec![
+        Span::styled(
+            prompt,
+            Style::default().fg(pal.top_path).bg(pal.modal_bg),
+        ),
+        Span::styled(
+            shown,
+            Style::default().fg(pal.modal_fg).bg(pal.modal_bg),
+        ),
+    ];
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.modal_bg)),
+        Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: 1,
+        },
+    );
+    let cx = inner.x + (str_width(prompt) + cursor_col) as u16;
+    frame.set_cursor_position(Position::new(
+        cx.min(inner.right().saturating_sub(1)),
+        inner.y,
+    ));
+    if shell_line == 1 && inner.height >= 2 {
+        if let Some((ok, result)) = &app.shell_result {
+            let style = if *ok { pal.correct } else { pal.error };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!(
+                        " {}",
+                        truncate_end(result, inner.width.saturating_sub(2) as usize)
+                    ),
+                    Style::default().fg(style).bg(pal.modal_bg),
+                )))
+                .style(Style::default().bg(pal.modal_bg)),
+                Rect {
+                    x: inner.x,
+                    y: inner.y + 1,
+                    width: inner.width,
+                    height: 1,
+                },
+            );
+        }
+    }
+}
+
+fn meta_lines(app: &mut App) -> Vec<(String, String)> {
+    let focus = app.panels[app.active]
+        .current()
+        .map(|entry| entry.path.clone());
+    if focus != app.meta_cache_path {
+        app.meta_cache_path = focus;
+        app.meta_offset = 0;
+        app.meta_cache = compute_meta(app);
+    }
+    app.meta_cache.clone()
+}
+
+fn compute_meta(app: &App) -> Vec<(String, String)> {
     use std::os::unix::fs::MetadataExt;
     let panel = &app.panels[app.active];
     let Some(entry) = panel.current() else {
         return Vec::new();
     };
     let path = &entry.path;
-    let mut out = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
+    if entry.is_symlink {
+        let target = match std::fs::read_link(path) {
+            Ok(target) => target.display().to_string(),
+            Err(_) => "Link file is broken!".to_string(),
+        };
+        out.push(("Path".to_string(), target));
+        return out;
+    }
     out.push(("Name".to_string(), entry.name.clone()));
-    out.push(("Path".to_string(), path.display().to_string()));
-    let kind = if entry.is_symlink {
-        match std::fs::read_link(path) {
-            Ok(target) => format!("symlink -> {}", target.display()),
-            Err(_) => "symlink".to_string(),
-        }
-    } else if entry.is_dir {
-        let count = std::fs::read_dir(path).map(|it| it.count()).unwrap_or(0);
-        format!("directory ({} entries)", count)
-    } else {
-        path.extension()
-            .map(|e| format!("file ({})", e.to_string_lossy()))
-            .unwrap_or_else(|| "file".to_string())
-    };
-    out.push(("Type".to_string(), kind));
     let size = if entry.is_dir {
-        let count = std::fs::read_dir(path).map(|it| it.count()).unwrap_or(0);
-        format!("{count} entries")
+        "(focus)".to_string()
     } else {
-        format!(
-            "{} ({} bytes)",
-            fs::human_size_with(entry.size, app.cfg.file_size_use_si),
-            entry.size
-        )
+        fs::human_size_with(entry.size, app.cfg.file_size_use_si)
     };
     out.push(("Size".to_string(), size));
-    if let Some(modified) = entry.modified {
-        out.push(("Modified".to_string(), fs::format_system_time(modified)));
-    }
-    out.push(("Permissions".to_string(), fs::mode_string(entry.mode)));
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
+    let meta = std::fs::symlink_metadata(path).ok();
+    let modified = entry
+        .modified
+        .or_else(|| meta.as_ref().and_then(|m| m.modified().ok()));
+    if let Some(modified) = modified {
         out.push((
-            "Owner".to_string(),
-            format!("{} ({})", user_name(meta.uid()), meta.uid()),
+            "Date Modified".to_string(),
+            fs::format_system_time_long(modified),
         ));
-        out.push((
-            "Group".to_string(),
-            format!("{} ({})", group_name(meta.gid()), meta.gid()),
-        ));
-        out.push(("Inode".to_string(), meta.ino().to_string()));
-        out.push(("Links".to_string(), meta.nlink().to_string()));
     }
+    let type_char = match &meta {
+        Some(m) if m.is_symlink() => 'l',
+        Some(m) if m.is_dir() => 'd',
+        _ if entry.is_symlink => 'l',
+        _ if entry.is_dir => 'd',
+        _ => '-',
+    };
+    let mut permissions = String::new();
+    permissions.push(type_char);
+    permissions.push_str(&fs::mode_string(entry.mode));
+    out.push(("Permissions".to_string(), permissions));
+    if let Some(meta) = &meta {
+        out.push(("Owner".to_string(), user_name(meta.uid())));
+        out.push(("Group".to_string(), group_name(meta.gid())));
+    }
+    let attributes = std::process::Command::new("lsattr")
+        .arg("-d")
+        .arg(path)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "-".repeat(22));
+    out.push(("Attributes".to_string(), attributes));
     if app.cfg.enable_md5_checksum && path.is_file() {
         if let Some(sum) = md5_checksum(path) {
-            out.push(("MD5".to_string(), sum));
+            out.push(("MD5Checksum".to_string(), sum));
         }
     }
     if app.cfg.metadata && path.is_file() {
         out.extend(exiftool_fields(path));
     }
-    if panel.selected.contains(&entry.path) {
-        out.push(("Selected".to_string(), "yes".to_string()));
-    }
+    const PRIORITY: [&str; 12] = [
+        "Name",
+        "Size",
+        "Date Modified",
+        "Date Accessed",
+        "Permissions",
+        "Owner",
+        "Group",
+        "Attributes",
+        "MD5Checksum",
+        "Path",
+        "Architecture",
+        "MIME",
+    ];
+    out.sort_by_key(|(key, _)| {
+        let priority = PRIORITY
+            .iter()
+            .position(|p| p == key)
+            .unwrap_or(PRIORITY.len());
+        (priority, key.to_lowercase())
+    });
     out
 }
 
@@ -1574,9 +2072,10 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         if rows == 0 {
             return;
         }
+        let modal_offset = m.offset;
         let lines_data = meta_lines(app);
         let max = lines_data.len().saturating_sub(rows);
-        let offset = m.offset.min(max);
+        let offset = modal_offset.min(max);
         let label_w = 12usize;
         let value_w = (inner.width as usize).saturating_sub(label_w + 1);
         let lines: Vec<Line> = lines_data

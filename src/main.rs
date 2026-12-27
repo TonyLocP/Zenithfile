@@ -297,8 +297,15 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bo
                     }
                     Err(err) => app.shell_finished(-1, err.to_string()),
                 }
-            } else if let Err(err) = run_external(terminal, &launch, enhanced) {
-                app.launch_error(err);
+            } else {
+                match run_external(terminal, &launch, enhanced) {
+                    Ok(output) => {
+                        if launch.fzf_select {
+                            app.fzf_finished(output);
+                        }
+                    }
+                    Err(err) => app.launch_error(err),
+                }
             }
             app.after_external();
         }
@@ -316,7 +323,7 @@ fn run_external(
     terminal: &mut ratatui::DefaultTerminal,
     launch: &app::ExternalLaunch,
     enhanced: bool,
-) -> io::Result<()> {
+) -> io::Result<String> {
     if enhanced {
         let _ = crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
@@ -328,7 +335,14 @@ fn run_external(
     if let Some(cwd) = &launch.cwd {
         command.current_dir(cwd);
     }
-    let result = command.status();
+    let result = if launch.fzf_select {
+        command.stdout(std::process::Stdio::piped());
+        command
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        command.status().map(|_| String::new())
+    };
     enable_raw_mode()?;
     crossterm::execute!(io::stdout(), EnterAlternateScreen)?;
     terminal.clear()?;
@@ -339,5 +353,5 @@ fn run_external(
         );
     }
     let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
-    result.map(|_| ())
+    result
 }

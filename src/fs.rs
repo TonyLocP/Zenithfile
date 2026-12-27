@@ -240,6 +240,37 @@ pub fn format_system_time(t: SystemTime) -> String {
     format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
 }
 
+pub fn format_system_time_long(t: SystemTime) -> String {
+    let (y, m, d, h, mi, s) = local_parts(t);
+    let nanos = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let offset = local_offset_secs();
+    let off = offset.abs();
+    format!(
+        "{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}.{nanos:09} {}{:02}{:02} {}",
+        if offset < 0 { '-' } else { '+' },
+        off / 3600,
+        (off % 3600) / 60,
+        local_tz_name()
+    )
+}
+
+fn local_tz_name() -> String {
+    use std::sync::OnceLock;
+    static TZ: OnceLock<String> = OnceLock::new();
+    TZ.get_or_init(|| {
+        std::process::Command::new("date")
+            .arg("+%Z")
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_default()
+    })
+    .clone()
+}
+
 fn local_parts(t: SystemTime) -> (i64, u32, u32, i64, i64, i64) {
     let secs = t
         .duration_since(SystemTime::UNIX_EPOCH)

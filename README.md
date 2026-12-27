@@ -3,12 +3,12 @@
 A vim-flavoured TUI file manager for Linux, inspired by
 [superfile](https://github.com/yorukot/superfile).
 
-- Superfile-style layout: sidebar + file panel + preview + persistent process/metadata/clipboard footer
+- Superfile-style layout: sidebar with the `superfile` title, bordered file panel with a path line and divider, preview, and the three bordered Processes/Metadata/Clipboard footer boxes (`F` toggles them)
 - Reads existing `~/.config/superfile/config.toml` and themes
 - Vim motions, counts, visual mode, operators, registers, marks, search and
   a `:` command line
 - Background copy/move with a progress bar; `u` still undoes a finished paste
-- `z` zoxide navigation and `s` fd file finder modals
+- `z` zoxide navigation, `s` fd file finder modal, and `Z` interactive fzf search fed by fd
 - Image previews rendered with [chafa](https://hpjansson.org/chafa/) when it is
   installed (optional; text previews work without it)
 - Syntax-highlighted previews: built-in lightweight highlighter by default, or
@@ -24,8 +24,9 @@ cargo build --release
 Release builds are size-tuned (`opt-level = "z"`, fat LTO, `panic = "abort"`,
 symbol stripping) and use `lld` with ICF; see `.cargo/config.toml`.
 
-Optional helpers used when present: `fd` (`s` finder), `zoxide` (`z`), `chafa`
-(image previews), `bat`/`batcat` (when `code_previewer = "bat"`), `exiftool` (metadata),
+Optional helpers used when present: `fd` (`s` finder, `Z` fzf source), `fzf` (`Z`),
+`zoxide` (`z`), `chafa` (image previews), `bat`/`batcat` (when
+`code_previewer = "bat"`), `exiftool` (metadata),
 `xdg-open` (Enter on a file). `e` and `E` use `editor` and `dir_editor` from
 `config.toml`, then `$EDITOR`, then `nano`/`vi`; the terminal is suspended while
 the editor runs. Invalid config values are rejected at startup, missing fields
@@ -97,9 +98,10 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `>` | SPF prompt: `open <path>`, `split`, or `cd <path>`; paths can be quoted or escaped, and `${VAR}` / `$(cmd)` substitutions work; other input shows an error; stays open after success unless `shell_close_on_success = true`. In an empty prompt, `:` and `>` switch between shell and SPF modes |
 | `o`, `R` | sort menu, reverse sort |
 | `I` | metadata for the hovered file |
+| `ctrl+d` | focus the metadata footer (`j`/`k` scroll, `Esc` return); disabled when the footer is hidden |
 | `m{a-z}`, `'{a-z}` | set / jump to mark |
 | `"a`–`"z` | select register |
-| `s`, `z` | fd finder, zoxide |
+| `s`, `z`, `Z` | fd finder modal, zoxide modal, interactive fzf search fed by fd |
 | `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |
 | `Tab` / `shift+Tab` | next / previous panel |
 | `ctrl+n` / `ctrl+w` | new / close panel (up to 10 panels) |
@@ -116,7 +118,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 
 | Prefix | Keys |
 | --- | --- |
-| `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gt` `/tmp`, `gT` trash, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g/` fuzzy-filter the panel, `g.` hidden files |
+| `g` | `gg` top, `gh` home, `gc` `~/.config`, `gd` `~/Downloads`, `gp` `~/Projects` (falls back to `~/Pictures`, then home), `gt` Trash, `gT` `/tmp`, `gr` `/`, `gf` follow symlink, `go`/`g<space>` go-to prompt, `g/` fuzzy-filter the panel, `g.` hidden files |
 | `c` | `cc` path, `cd` directory, `cf` filename, `cn` name without extension, `cw` cwd, `cC` file URL, `cD` directory URL |
 | `t` | `tt`/`tn` new panel, `tw`/`tc` close, `t]`/`tl` next, `t[`/`th` previous |
 | `,` | `,a` name, `,s` size, `,m` time, `,e` extension, `,n` natural, uppercase for reverse, `,r` reverse |

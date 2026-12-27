@@ -12,21 +12,6 @@ pub enum Mode {
     Filter,
 }
 
-impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Normal => "NORMAL",
-            Mode::Visual => "VISUAL",
-            Mode::Command => "COMMAND",
-            Mode::Search => "SEARCH",
-            Mode::Rename => "RENAME",
-            Mode::Create => "NEW",
-            Mode::Shell => "SPF",
-            Mode::Filter => "FILTER",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
     Up,
@@ -104,6 +89,7 @@ pub enum Action {
     GotoHome,
     GotoConfig,
     GotoDownloads,
+    GotoProjects,
     GotoTmp,
     GotoRoot,
     GotoTrash,
@@ -137,6 +123,7 @@ pub enum Action {
     CancelTyping,
     FocusSidebar,
     FocusJobs,
+    FocusMetadata,
     OpenSort,
     OpenMeta,
     QuitCd,
@@ -144,6 +131,7 @@ pub enum Action {
     JumpMark(char),
     Fd,
     Zoxide,
+    Fzf,
     ToggleSelect,
     ToggleSelectAll,
     TogglePreview,
@@ -271,7 +259,7 @@ pub fn hotkey_action(name: &str) -> Option<Action> {
         "toggle_reverse_sort" => Action::SortReverse,
         "focus_on_sidebar" => Action::FocusSidebar,
         "focus_on_process_bar" => Action::FocusJobs,
-        "focus_on_metadata" => Action::OpenMeta,
+        "focus_on_metadata" => Action::FocusMetadata,
         "file_panel_item_create" => Action::CreateStart,
         "file_panel_item_rename" => Action::RenameStart,
         "copy_items" => Action::Yank(1, false),
@@ -688,6 +676,7 @@ impl Vim {
             KeyCode::Char('N') => Action::SearchPrev,
             KeyCode::Char('s') => Action::Fd,
             KeyCode::Char('z') => Action::Zoxide,
+            KeyCode::Char('Z') => Action::Fzf,
             KeyCode::Char(' ') => Action::ToggleSelect,
             KeyCode::Char('A') => Action::ToggleSelectAll,
             KeyCode::Char('f') => Action::TogglePreview,
@@ -752,8 +741,9 @@ impl Vim {
                 'h' => Action::GotoHome,
                 'c' => Action::GotoConfig,
                 'd' => Action::GotoDownloads,
-                't' => Action::GotoTmp,
-                'T' => Action::GotoTrash,
+                'p' => Action::GotoProjects,
+                't' => Action::GotoTrash,
+                'T' => Action::GotoTmp,
                 'r' => Action::GotoRoot,
                 'f' => Action::FollowLink,
                 'o' | ' ' => self.start_command_prefill("cd "),
@@ -1068,7 +1058,11 @@ mod tests {
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('d')), Action::GotoDownloads);
         assert_eq!(vim.handle(key('g')), Action::Nop);
-        assert_eq!(vim.handle(key('t')), Action::GotoTmp);
+        assert_eq!(vim.handle(key('p')), Action::GotoProjects);
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('t')), Action::GotoTrash);
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('T')), Action::GotoTmp);
 
         assert_eq!(vim.handle(key('c')), Action::Nop);
         assert_eq!(vim.handle(key('c')), Action::CopyPath);
