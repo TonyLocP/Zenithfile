@@ -1314,11 +1314,40 @@ impl App {
                         Some(KeyCode::Char('o'))
                     }
                     Action::Quit if key.code != KeyCode::Esc => Some(KeyCode::Esc),
+                    Action::Move(Motion::Up, _) if key.code != KeyCode::Char('k') => {
+                        Some(KeyCode::Char('k'))
+                    }
+                    Action::Move(Motion::Down, _) if key.code != KeyCode::Char('j') => {
+                        Some(KeyCode::Char('j'))
+                    }
+                    _ => None,
+                },
+                Some(Modal::Meta(_)) => match custom {
+                    Action::OpenMeta if key.code != KeyCode::Char('I') => Some(KeyCode::Char('I')),
+                    Action::Quit if key.code != KeyCode::Esc => Some(KeyCode::Esc),
+                    Action::Move(Motion::Up, _) if key.code != KeyCode::Char('k') => {
+                        Some(KeyCode::Char('k'))
+                    }
+                    Action::Move(Motion::Down, _) if key.code != KeyCode::Char('j') => {
+                        Some(KeyCode::Char('j'))
+                    }
                     _ => None,
                 },
                 Some(Modal::Zoxide(_)) | Some(Modal::Find(_)) => match custom {
                     Action::ConfirmTyping if key.code != KeyCode::Enter => Some(KeyCode::Enter),
                     Action::CancelTyping if key.code != KeyCode::Esc => Some(KeyCode::Esc),
+                    Action::Move(Motion::Up, _)
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            || key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        Some(KeyCode::Up)
+                    }
+                    Action::Move(Motion::Down, _)
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            || key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        Some(KeyCode::Down)
+                    }
                     _ => None,
                 },
                 Some(Modal::Help(h)) => {
@@ -1334,6 +1363,12 @@ impl App {
                             Action::Help if key.code != KeyCode::Char('?') => Some(KeyCode::Char('?')),
                             Action::SearchStart if key.code != KeyCode::Char('/') => {
                                 Some(KeyCode::Char('/'))
+                            }
+                            Action::Move(Motion::Up, _) if key.code != KeyCode::Char('k') => {
+                                Some(KeyCode::Char('k'))
+                            }
+                            Action::Move(Motion::Down, _) if key.code != KeyCode::Char('j') => {
+                                Some(KeyCode::Char('j'))
                             }
                             _ => None,
                         }
