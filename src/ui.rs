@@ -1614,29 +1614,35 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         if rows == 0 {
             return;
         }
-        let current = app.panels[app.active].sort.label();
-        let reverse = app.panels[app.active].reverse;
-        let entries: Vec<(&str, String)> = vec![
-            ("name", "by file name".to_string()),
-            ("size", "by size, largest first".to_string()),
-            ("time", "by modification time, newest first".to_string()),
-            ("extension", "by extension".to_string()),
-            (
-                "reverse",
-                if reverse {
-                    "currently on".to_string()
-                } else {
-                    "currently off".to_string()
-                },
-            ),
+        let current_idx = match app.panels[app.active].sort {
+            fs::SortKey::Name => 0,
+            fs::SortKey::Size => 1,
+            fs::SortKey::Time => 2,
+            fs::SortKey::Ext => 3,
+            fs::SortKey::Natural => 4,
+        };
+        let entries: Vec<(&str, &str)> = vec![
+            ("Name", "by file name"),
+            ("Size", "by size, largest first"),
+            ("Date Modified", "by modification time, newest first"),
+            ("Type", "by extension"),
+            ("Natural", "natural number order"),
         ];
         let lines: Vec<Line> = entries
             .iter()
             .enumerate()
             .map(|(i, (key, desc))| {
                 let selected = i == sm.cursor;
-                let active = *key == current || (*key == "reverse" && false);
-                let marker = if active { "\u{f00c}" } else { " " };
+                let active = i == current_idx;
+                let marker = if active {
+                    if app.cfg.nerdfont {
+                        "\u{f00c}"
+                    } else {
+                        "*"
+                    }
+                } else {
+                    " "
+                };
                 let style = if selected {
                     Style::default()
                         .fg(pal.cursor)
@@ -1648,11 +1654,11 @@ fn draw_modal(frame: &mut Frame, app: &mut App, area: Rect) {
                 Line::from(vec![
                     Span::styled(format!(" {} ", marker), style.fg(pal.correct)),
                     Span::styled(
-                        format!("{:<12}", key),
+                        format!("{:<14}", key),
                         style,
                     ),
                     Span::styled(
-                        truncate_end(desc, (inner.width as usize).saturating_sub(18)),
+                        truncate_end(desc, (inner.width as usize).saturating_sub(20)),
                         style,
                     ),
                 ])

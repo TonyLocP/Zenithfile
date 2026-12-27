@@ -24,7 +24,7 @@ pub struct SortModal {
     pub cursor: usize,
 }
 
-pub const SORT_OPTIONS: &[&str] = &["name", "size", "time", "type", "natural", "reverse"];
+pub const SORT_OPTIONS: &[&str] = &["Name", "Size", "Date Modified", "Type", "Natural"];
 
 pub const HELP: &[(&str, &str)] = &[
     ("h j k l", "parent, down, up, enter"),
@@ -101,8 +101,10 @@ impl MetaModal {
 }
 
 impl SortModal {
-    fn new() -> Self {
-        Self { cursor: 0 }
+    fn new(cursor: usize) -> Self {
+        Self {
+            cursor: cursor.min(SORT_OPTIONS.len() - 1),
+        }
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ModalOutcome {
@@ -292,8 +294,8 @@ impl Modal {
         Modal::Meta(MetaModal::new())
     }
 
-    pub fn sort() -> Self {
-        Modal::Sort(SortModal::new())
+    pub fn sort(cursor: usize) -> Self {
+        Modal::Sort(SortModal::new(cursor))
     }
 
 

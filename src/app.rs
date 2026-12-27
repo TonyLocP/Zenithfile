@@ -1371,17 +1371,13 @@ impl App {
             }
             ModalOutcome::Sort(choice) => {
                 self.modal = None;
+                let current_rev = self.panel().reverse;
                 match choice {
-                    0 => self.set_sort(fs::SortKey::Name, false),
-                    1 => self.set_sort(fs::SortKey::Size, false),
-                    2 => self.set_sort(fs::SortKey::Time, false),
-                    3 => self.set_sort(fs::SortKey::Ext, false),
-                    4 => self.set_sort(fs::SortKey::Natural, false),
-                    _ => {
-                        let key = self.panel().sort;
-                        let rev = !self.panel().reverse;
-                        self.set_sort(key, rev);
-                    }
+                    0 => self.set_sort(fs::SortKey::Name, current_rev),
+                    1 => self.set_sort(fs::SortKey::Size, current_rev),
+                    2 => self.set_sort(fs::SortKey::Time, current_rev),
+                    3 => self.set_sort(fs::SortKey::Ext, current_rev),
+                    _ => self.set_sort(fs::SortKey::Natural, current_rev),
                 }
             }
         }
@@ -1674,7 +1670,14 @@ impl App {
             }
             Action::OpenSort => {
                 if self.modal.is_none() {
-                    self.modal = Some(Modal::sort());
+                    let cursor = match self.panel().sort {
+                        fs::SortKey::Name => 0,
+                        fs::SortKey::Size => 1,
+                        fs::SortKey::Time => 2,
+                        fs::SortKey::Ext => 3,
+                        fs::SortKey::Natural => 4,
+                    };
+                    self.modal = Some(Modal::sort(cursor));
                 }
             }
             Action::OpenMeta => {
