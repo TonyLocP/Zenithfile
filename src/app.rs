@@ -444,6 +444,7 @@ pub struct App {
     suppress_history: bool,
     quit_confirm: Option<bool>,
     delete_confirm: Option<DeleteConfirm>,
+    rename_confirm: Option<(PathBuf, PathBuf)>,
     pub shell_result: Option<(bool, String)>,
     pub should_quit: bool,
 }
@@ -587,6 +588,7 @@ impl App {
             suppress_history: false,
             quit_confirm: None,
             delete_confirm: None,
+            rename_confirm: None,
             shell_result: None,
             should_quit: false,
         };
@@ -961,6 +963,33 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
                     self.delete_confirm = None;
                     self.info("delete cancelled");
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.rename_confirm.is_some() {
+            let mut key = key;
+            if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
+                match custom {
+                    Action::ConfirmTyping => {
+                        key.code = KeyCode::Enter;
+                        key.modifiers = KeyModifiers::empty();
+                    }
+                    Action::CancelTyping | Action::Quit => {
+                        key.code = KeyCode::Esc;
+                        key.modifiers = KeyModifiers::empty();
+                    }
+                    _ => {}
+                }
+            }
+            match key.code {
+                KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.execute_rename_confirm();
+                }
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
+                    self.rename_confirm = None;
+                    self.info("rename cancelled");
                 }
                 _ => {}
             }
@@ -1929,16 +1958,13 @@ impl App {
             return;
         };
         let cwd = self.panel().cwd.clone();
-        let mut paths: Vec<PathBuf> = reg.paths.into_iter().filter(|p| p.exists()).collect();
-        if reg.cut {
-            paths.retain(|p| p.parent() != Some(cwd.as_path()));
-        }
+        let paths: Vec<PathBuf> = reg.paths.into_iter().filter(|p| p.exists()).collect();
         if paths.is_empty() {
-            self.error(if reg.cut {
-                "nothing to move (already in this directory?)"
-            } else {
-                "nothing to paste"
-            });
+            self.error("nothing to paste");
+            return;
+        }
+        if let Err(msg) = validate_paste(&cwd, &paths, reg.cut) {
+            self.error(msg);
             return;
         }
         self.start_transfer(paths, cwd, reg.cut);
@@ -2237,6 +2263,10 @@ impl App {
     }
 
     fn new_panel_at(&mut self, cwd: PathBuf) {
+        if self.panels.len() >= 10 {
+            self.error("maximum number of panels is 10");
+            return;
+        }
         let mut panel = Panel::new(cwd, self.show_hidden);
         panel.sort = self.panel().sort;
         panel.reverse = self.panel().reverse;
@@ -2675,6 +2705,17 @@ impl App {
             .map(|d| (d.permanent, d.paths.len()))
     }
 
+    pub fn rename_prompt(&self) -> Option<(String, String)> {
+        self.rename_confirm.as_ref().map(|(from, to)| {
+            let name = |p: &Path| {
+                p.file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            };
+            (name(from), name(to))
+        })
+    }
+
     fn write_last_dir(&self) {
         let cwd = self.panel().cwd.display().to_string().replace('\'', "'\\''");
         let path = config::last_dir_file();
@@ -2730,27 +2771,50 @@ impl App {
             self.error("create cancelled: empty name");
             return;
         }
+        if let Err(msg) = validate_create_name(input) {
+            self.error(msg);
+            return;
+        }
         let is_dir = input.ends_with('/');
-        let name = input.trim_end_matches('/');
-        if name.is_empty() {
+        let trimmed = input.trim_end_matches('/');
+        if trimmed.is_empty() {
             self.error("create cancelled: empty name");
             return;
         }
-        let path = self.panel().cwd.join(name);
-        if path.exists() {
-            self.error(format!("{} already exists", name));
-            return;
-        }
-        let result = if is_dir {
-            fs::create_dir(&self.panel().cwd, name)
+        let cwd = self.panel().cwd.clone();
+        let result: std::io::Result<(PathBuf, String)> = if is_dir {
+            let path = cwd.join(trimmed);
+            std::fs::create_dir_all(&path).map(|_| (path, format!("{trimmed}/")))
         } else {
-            fs::create_file(&self.panel().cwd, name)
+            let full = cwd.join(input);
+            let parent = full
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| cwd.clone());
+            let name = full
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let run = || -> std::io::Result<(PathBuf, String)> {
+                std::fs::create_dir_all(&parent)?;
+                let dest = fs::unique_dest(&parent, &name);
+                let created = fs::create_file(&parent, &dest.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())?;
+                let created_name = created
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                Ok((created, created_name))
+            };
+            run()
         };
         match result {
-            Ok(path) => {
+            Ok((path, name)) => {
+                let select = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string());
                 self.push_undo(UndoOp::Create { path, is_dir });
-                self.reload_panel(Some(name));
-                self.info(format!("created {}{}", name, if is_dir { "/" } else { "" }));
+                self.reload_panel(select.as_deref());
+                self.info(format!("created {name}"));
             }
             Err(e) => self.error(format!("create failed: {e}")),
         }
@@ -2770,16 +2834,28 @@ impl App {
         }
         let to = self.panel().cwd.join(new_name);
         if to.exists() {
-            self.error(format!("{} already exists", new_name));
+            self.rename_confirm = Some((entry.path, to));
             return;
         }
-        match std::fs::rename(&entry.path, &to) {
+        self.perform_rename(entry.path, to);
+    }
+
+    fn execute_rename_confirm(&mut self) {
+        let Some((from, to)) = self.rename_confirm.take() else {
+            return;
+        };
+        self.perform_rename(from, to);
+    }
+
+    fn perform_rename(&mut self, from: PathBuf, to: PathBuf) {
+        let new_name = to
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        match std::fs::rename(&from, &to) {
             Ok(()) => {
-                self.push_undo(UndoOp::Rename {
-                    from: entry.path,
-                    to: to.clone(),
-                });
-                self.reload_panel(Some(new_name));
+                self.push_undo(UndoOp::Rename { from, to });
+                self.reload_panel(Some(&new_name));
                 self.info(format!("renamed to {}", new_name));
             }
             Err(e) => self.error(format!("rename failed: {e}")),
@@ -2984,6 +3060,7 @@ impl App {
             .unwrap_or_else(|| "xdg-open".to_string());
         let result = std::process::Command::new(&program)
             .arg(path)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
@@ -3608,6 +3685,42 @@ fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {
 /// Custom hotkeys are additive, but explicit Superfile-configured commands
 /// should win over colliding vim defaults when the user chose that key.
 /// Core vim editing/motion semantics still win for unconfigured keys.
+fn validate_create_name(name: &str) -> Result<(), String> {
+    if name == "." || name == ".." {
+        return Err("file name cannot be '.' or '..'".to_string());
+    }
+    if name.ends_with("/.") || name.ends_with("/..") {
+        return Err("file name cannot end with '/.' or '/..'".to_string());
+    }
+    Ok(())
+}
+
+fn path_is_ancestor(src: &Path, dst: &Path) -> bool {
+    let src = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
+    let dst = dst.canonicalize().unwrap_or_else(|_| dst.to_path_buf());
+    dst.starts_with(&src)
+}
+
+/// Match Superfile's paste validation: a cut cannot target its own parent
+/// directory or itself, and a copy or cut cannot enter its own subtree.
+fn validate_paste(cwd: &Path, paths: &[PathBuf], cut: bool) -> Result<(), String> {
+    for src in paths {
+        if cut && src.parent() == Some(cwd) {
+            return Err("cannot paste into parent directory of source".to_string());
+        }
+        if cut && src == cwd {
+            return Err("cannot paste a directory into itself".to_string());
+        }
+        if path_is_ancestor(src, cwd) {
+            return Err(format!(
+                "cannot {} and paste a directory into itself or its subdirectory",
+                if cut { "cut" } else { "copy" }
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
     match (action, custom) {
         (Action::Nop, _) => true,
@@ -3721,6 +3834,38 @@ mod tests {
             &Action::VisualStart,
             false
         ));
+    }
+
+    #[test]
+    fn create_name_validation_matches_superfile() {
+        assert!(validate_create_name("file.txt").is_ok());
+        assert!(validate_create_name("sub/file.txt").is_ok());
+        assert!(validate_create_name(".").is_err());
+        assert!(validate_create_name("..").is_err());
+        assert!(validate_create_name("a/.").is_err());
+        assert!(validate_create_name("a/..").is_err());
+    }
+
+    #[test]
+    fn paste_validation_matches_superfile() {
+        let base = std::env::temp_dir().join(format!("spf-paste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("dir");
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = base.join("file.txt");
+        std::fs::write(&file, b"x").unwrap();
+
+        // Cut of a file into its own directory is rejected.
+        assert!(validate_paste(&base, std::slice::from_ref(&file), true).is_err());
+        // Copy of a file into its own directory is allowed.
+        assert!(validate_paste(&base, std::slice::from_ref(&file), false).is_ok());
+        // Copy or cut of a directory into its subtree is rejected.
+        assert!(validate_paste(&sub, std::slice::from_ref(&dir), false).is_err());
+        assert!(validate_paste(&sub, std::slice::from_ref(&dir), true).is_err());
+        // Copy of a directory into its parent is allowed.
+        assert!(validate_paste(&base, std::slice::from_ref(&dir), false).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

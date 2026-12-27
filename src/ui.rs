@@ -309,6 +309,74 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some((permanent, count)) = app.delete_prompt() {
         draw_delete_confirm(frame, app, area, permanent, count);
     }
+    if let Some((old, new)) = app.rename_prompt() {
+        draw_rename_confirm(frame, app, area, &old, &new);
+    }
+}
+
+fn draw_rename_confirm(frame: &mut Frame, app: &App, area: Rect, old: &str, new: &str) {
+    if area.width < 30 || area.height < 8 {
+        return;
+    }
+    let pal = app.palette;
+    let width = 66u16.min(area.width.saturating_sub(4));
+    let height = 9u16.min(area.height.saturating_sub(2));
+    let popup = Rect::new(
+        (area.width.saturating_sub(width)) / 2,
+        (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(app.border)
+        .border_style(Style::default().fg(pal.error))
+        .style(Style::default().bg(pal.modal_bg).fg(pal.modal_fg))
+        .title(Line::from(Span::styled(
+            " Overwrite? ",
+            Style::default().fg(pal.error).add_modifier(Modifier::BOLD),
+        )));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height < 2 {
+        return;
+    }
+    let lines = vec![
+        Line::from(Span::styled(
+            " There is already a file or directory with that name",
+            Style::default().fg(pal.modal_fg),
+        )),
+        Line::from(Span::styled(
+            " This operation will override the existing file",
+            Style::default().fg(pal.modal_fg),
+        )),
+        Line::from(Span::styled(
+            format!(" {old} -> {new}"),
+            Style::default().fg(pal.modal_fg),
+        )),
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                " (enter) Confirm ",
+                Style::default()
+                    .fg(pal.modal_confirm_fg)
+                    .bg(pal.modal_confirm_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                " (esc) Cancel ",
+                Style::default()
+                    .fg(pal.modal_cancel_fg)
+                    .bg(pal.modal_cancel_bg),
+            ),
+        ]),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(pal.modal_bg)),
+        inner,
+    );
 }
 
 fn draw_delete_confirm(

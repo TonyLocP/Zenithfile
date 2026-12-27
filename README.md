@@ -80,12 +80,12 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `F` | toggle the panel footer |
 | `v` | visual mode |
 | `d` `y` `x` | operator-pending: `dd`, `yy`, `xx`, `d2j`, `dG`, `dgg`, … (`d` asks before moving to trash) |
-| `p` | paste (copy or move) |
+| `p` | paste (copy or move); cut into the same directory or into a subtree is rejected |
 | `.` | repeat the last trash, cut or paste |
 | `u`, `ctrl+r` | undo, redo |
 | `space`, `A`, `Esc` | toggle one, toggle all, clear selection |
-| `a` | create a file, or a directory when the name ends with `/` |
-| `r` | rename |
+| `a` | create a file, or a directory when the name ends with `/`; nested paths work, and a duplicate name picks the next `name(1).ext` |
+| `r` | rename; if the target exists, asks before overwriting |
 | `e`, `E` | open the file, or the current directory, in `editor` / `$EDITOR` |
 | `D` | delete permanently after confirmation (no undo) |
 | `P` | pin / unpin the current directory |
@@ -100,7 +100,7 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 | `s`, `z` | fd finder, zoxide |
 | `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |
 | `Tab` / `shift+Tab` | next / previous panel |
-| `ctrl+n` / `ctrl+w` | new / close panel |
+| `ctrl+n` / `ctrl+w` | new / close panel (up to 10 panels) |
 | `ctrl+p` | focus the process footer (`j`/`k` browse, `Esc` return); disabled when the footer is hidden |
 | `S` | focus the sidebar (`/` filters directories, `r` renames a pinned entry, `Enter` visits, `Esc` returns) |
 | `ctrl+l` | refresh |
