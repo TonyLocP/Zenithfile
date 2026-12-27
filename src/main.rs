@@ -192,6 +192,7 @@ fn parse_cli() -> Cli {
 
 fn main() -> io::Result<()> {
     let cli = parse_cli();
+    config::init_default_files();
     if cli.fix_config {
         config::fix_config_file();
     }

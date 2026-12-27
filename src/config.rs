@@ -759,6 +759,25 @@ fn toml_string(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// First-run setup, matching Superfile's `InitConfigFile`: create the config,
+/// data, state and theme folders and write default config files when missing.
+pub fn init_default_files() {
+    for dir in [
+        config_dir(),
+        data_dir(),
+        state_dir(),
+        config_dir().join("theme"),
+    ] {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if !active_config_path().exists() {
+        fix_config_file();
+    }
+    if !active_hotkey_path().exists() {
+        fix_hotkeys_file();
+    }
+}
+
 /// Append missing top-level keys before any `[table]` section, as Superfile's
 /// `--fix-config-file` does. Existing values and comments are preserved.
 pub fn fix_config_file() {
