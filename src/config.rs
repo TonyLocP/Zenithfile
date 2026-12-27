@@ -261,10 +261,10 @@ impl Default for Config {
             border_bottom: "─".into(),
             border_left: "│".into(),
             border_right: "│".into(),
-            border_top_left: "╭".into(),
-            border_top_right: "╮".into(),
-            border_bottom_left: "╰".into(),
-            border_bottom_right: "╯".into(),
+            border_top_left: "┌".into(),
+            border_top_right: "┐".into(),
+            border_bottom_left: "└".into(),
+            border_bottom_right: "┘".into(),
             border_middle_left: "├".into(),
             border_middle_right: "┤".into(),
         }
@@ -359,11 +359,19 @@ impl Config {
         fn leak(s: &str) -> &'static str {
             Box::leak(s.to_string().into_boxed_str())
         }
+        // Keep corners square even when a Superfile config has rounded glyphs.
+        let corner = |s: &str| match s {
+            "╭" => "┌",
+            "╮" => "┐",
+            "╰" => "└",
+            "╯" => "┘",
+            other => leak(other),
+        };
         BorderSet {
-            top_left: leak(&self.border_top_left),
-            top_right: leak(&self.border_top_right),
-            bottom_left: leak(&self.border_bottom_left),
-            bottom_right: leak(&self.border_bottom_right),
+            top_left: corner(&self.border_top_left),
+            top_right: corner(&self.border_top_right),
+            bottom_left: corner(&self.border_bottom_left),
+            bottom_right: corner(&self.border_bottom_right),
             vertical_left: leak(&self.border_left),
             vertical_right: leak(&self.border_right),
             horizontal_top: leak(&self.border_top),
@@ -1263,6 +1271,21 @@ quoted = "a # b"
         assert_eq!(m.get("border_top").unwrap(), "─");
         assert_eq!(m.get("hash").unwrap(), "#not-a-comment");
         assert_eq!(m.get("quoted").unwrap(), "a # b");
+    }
+
+    #[test]
+    fn border_set_keeps_corners_square() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.border_set().top_left, "┌");
+        cfg.border_top_left = "╭".into();
+        cfg.border_top_right = "╮".into();
+        cfg.border_bottom_left = "╰".into();
+        cfg.border_bottom_right = "╯".into();
+        let set = cfg.border_set();
+        assert_eq!(set.top_left, "┌");
+        assert_eq!(set.top_right, "┐");
+        assert_eq!(set.bottom_left, "└");
+        assert_eq!(set.bottom_right, "┘");
     }
 
     #[test]

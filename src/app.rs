@@ -1039,12 +1039,12 @@ impl App {
                 }
             }
         }
+        let was_normal_or_visual = matches!(self.vim.mode, Mode::Normal | Mode::Visual);
+        let was_pending = self.vim.pending();
         let mut action = self.vim.handle(key);
         let in_search = self.vim.mode == Mode::Search;
         let in_filter = self.vim.mode == Mode::Filter;
-        if matches!(self.vim.mode, Mode::Normal | Mode::Visual)
-            && !self.focus_sidebar
-        {
+        if was_normal_or_visual && !was_pending && !self.focus_sidebar {
             if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
                 let override_builtin =
                     hotkey_override(&action, &custom, self.vim.mode == Mode::Visual);
