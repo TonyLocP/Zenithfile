@@ -9,7 +9,7 @@ cross-directory selection, rich previews, and Lua plugins. Text files open in
 your editor on top of the file manager in the same terminal.
 
 - Superfile-style layout: sidebar with the `superfile` title, bordered file panel with a path line and divider, preview, and the three bordered Processes/Metadata/Clipboard footer boxes (`F` toggles them)
-- Reads existing `~/.config/superfile/config.toml` and themes; open panels refresh automatically when their directory changes on disk
+- Reads `~/.config/zenithfile/config.toml` and themes; open panels refresh automatically when their directory changes on disk
 - Vim motions, counts, visual mode, operators, search and a `:` command line
 - Background copy/move with a gradient progress bar from the theme's `gradient_color`; `u` still undoes a finished paste
 - `z` zoxide navigation, `s` fd file finder modal (Ctrl+J/K or Ctrl+N/P move the selection), and `Z` interactive fzf search fed by fd
@@ -54,9 +54,12 @@ Quitting with background jobs running asks for confirmation.
 
 ## Configuration
 
-`zenithfile` reads the same `~/.config/superfile/config.toml` and theme files as
-Superfile. On first run it creates the config, data, state and theme folders and
-writes default `config.toml` and `hotkeys.toml` files when they are missing.
+`zenithfile` uses its own folders: `~/.config/zenithfile` for `config.toml`,
+`hotkeys.toml`, `theme/` and `plugins/`, `~/.local/share/zenithfile` for data,
+and `~/.local/state/zenithfile` for state. It does not read or write Superfile's
+folders. On first run it creates these folders and writes default `config.toml`
+and `hotkeys.toml` files when they are missing. The file format stays compatible
+with Superfile, so you can copy your settings there.
 Supported keys:
 
 - editor, dir_editor, `[open_with]`, `default_open_file_preview`,
@@ -141,7 +144,7 @@ shows the total selected count. Each tab has its own selection.
 
 ## Lua plugins
 
-Plugins are loaded from `~/.config/superfile/plugins` (or the config folder
+Plugins are loaded from `~/.config/zenithfile/plugins` (or the config folder
 selected by XDG) and from Yazi's `~/.config/yazi/plugins`. A plugin is
 `<name>.yazi/main.lua`, `<name>.yazi/init.lua`, `<name>/init.lua`,
 `<name>/main.lua`, or `<name>.lua`. List them with `:plugin` or `:plugins` and
@@ -164,7 +167,7 @@ A plugin returns a table with an `entry` (Yazi style: `function(_, job)`) or
 This covers simple Yazi plugins such as `smart-enter`; full Yazi plugins that
 need the complete `ya` / `Command` / async API are not supported yet.
 
-Example `~/.config/superfile/plugins/hello.yazi/main.lua`:
+Example `~/.config/zenithfile/plugins/hello.yazi/main.lua`:
 
 ```lua
 local function entry(_, job)
@@ -263,8 +266,8 @@ also writes Superfile-compatible `cd '<directory>'` to the lastdir state file.
 | `m` | `ms` size, `mp` permissions, `mm` modified time, `mo` owner, `mn` none |
 
 Every prefix shows a which-key menu with its available keys. Copied text goes to
-`wl-copy`, `xclip` or `xsel` when available, and falls back to OSC 52. The hidden-file and footer toggles persist in Superfile's own
-`toggleDotFile` and `toggleFooter` files, so both programs share the setting.
+`wl-copy`, `xclip` or `xsel` when available, and falls back to OSC 52. The hidden-file and footer toggles persist in Zenithfile's own
+`toggleDotFile` and `toggleFooter` files.
 
 ## Command line
 
@@ -278,12 +281,12 @@ zenithfile path-list --lastdir-file  # the lastdir file used by cd-on-quit
 zenithfile --config-file FILE        # use another config.toml
 zenithfile --hotkey-file FILE        # use another hotkeys.toml
 zenithfile --with-config-override debug=true   # repeatable KEY=VALUE overrides
-zenithfile --fix-hotkeys             # append missing Superfile hotkeys
-zenithfile --fix-config-file         # append missing Superfile config fields
+zenithfile --fix-hotkeys             # append missing default hotkeys
+zenithfile --fix-config-file         # append missing config fields
 ```
 
-`Q` writes `cd '<directory>'` to the state file, matching Superfile's
-`cd_on_quit.sh` shell function.
+`Q` also writes `cd '<directory>'` to the lastdir state file in
+`~/.local/state/zenithfile`.
 
 ## License
 

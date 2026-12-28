@@ -129,8 +129,8 @@ fn parse_cli() -> Cli {
                      -ld, --lastdir-file       print the path of the lastdir file\n  \
                      pl, --path-list           print configuration and data paths\n  \
                      -di, --debug-info         print debug information\n  \
-                     -fh, --fix-hotkeys        append missing Superfile hotkeys\n  \
-                     -fch, --fix-config-file   append missing Superfile config fields\n  \
+                     -fh, --fix-hotkeys        append missing default hotkeys\n  \
+                     -fch, --fix-config-file   append missing config fields\n  \
                      -v, --version             print the version",
                     env!("CARGO_PKG_VERSION")
                 );

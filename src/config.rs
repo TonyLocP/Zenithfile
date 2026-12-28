@@ -57,7 +57,7 @@ pub fn xdg_data_home() -> PathBuf {
 }
 
 pub fn data_dir() -> PathBuf {
-    xdg_data_home().join("superfile")
+    xdg_data_home().join("zenithfile")
 }
 
 pub fn trash_dir() -> PathBuf {
@@ -68,7 +68,7 @@ pub fn state_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".local/state"))
-        .join("superfile")
+        .join("zenithfile")
 }
 
 pub fn last_dir_file() -> PathBuf {
@@ -212,10 +212,10 @@ pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".config"))
-        .join("superfile")
+        .join("zenithfile")
 }
 
-/// A subset of superfile's config.toml. Unknown keys are ignored.
+/// A subset of Superfile's config.toml format. Unknown keys are ignored.
 #[derive(Debug, Clone)]
 pub struct Config {
     pub theme: String,

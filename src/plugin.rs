@@ -1,6 +1,6 @@
 //! Lua plugins for Zenithfile.
 //!
-//! Plugins live in `<superfile-config>/plugins/` or in Yazi's
+//! Plugins live in `<zenithfile-config>/plugins/` or in Yazi's
 //! `<yazi-config>/plugins/`. A plugin is `<name>.yazi/main.lua`,
 //! `<name>.yazi/init.lua`, `<name>/init.lua`, `<name>/main.lua` or
 //! `<name>.lua`.
