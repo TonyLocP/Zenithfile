@@ -1399,7 +1399,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let bg = pal.sidebar_bg;
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled(
-        " \u{e6ad} superfile",
+        " \u{e6ad} zenithfile",
         Style::default().fg(pal.sidebar_title).bg(bg),
     )));
     lines.push(Line::from(""));

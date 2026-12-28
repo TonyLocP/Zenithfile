@@ -8,7 +8,7 @@ It keeps Superfile's layout and config format, and adds Yazi-style tabs,
 cross-directory selection, rich previews, and Lua plugins. Text files open in
 your editor on top of the file manager in the same terminal.
 
-- Superfile-style layout: sidebar with the `superfile` title, bordered file panel with a path line and divider, preview, and the three bordered Processes/Metadata/Clipboard footer boxes (`F` toggles them)
+- Superfile-style layout: sidebar with the `zenithfile` title, bordered file panel with a path line and divider, preview, and the three bordered Processes/Metadata/Clipboard footer boxes (`F` toggles them)
 - Reads `~/.config/zenithfile/config.toml` and themes; open panels refresh automatically when their directory changes on disk
 - Vim motions, counts, visual mode, operators, search and a `:` command line
 - Background copy/move with a gradient progress bar from the theme's `gradient_color`; `u` still undoes a finished paste
