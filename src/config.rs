@@ -292,7 +292,7 @@ impl Default for Config {
             enable_md5_checksum: false,
             nerdfont: true,
             show_select_icons: true,
-            transparent_background: false,
+            transparent_background: true,
             default_open_file_preview: true,
             file_preview_width: 0,
             show_panel_footer_info: true,
