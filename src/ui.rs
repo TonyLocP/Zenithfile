@@ -1555,7 +1555,10 @@ fn draw_footer_processes(frame: &mut Frame, app: &App, area: Rect) {
     if app.jobs.is_empty() {
         lines.push(Line::from(""));
         if inner.height > 1 {
-            lines.push(Line::from(Span::styled(" \u{f530} No processes running", base)));
+            lines.push(Line::from(Span::styled(
+                " \u{f530}  No processes running",
+                base,
+            )));
         }
     } else {
         let bar_w = inner.width.saturating_sub(3).max(4) as usize;
