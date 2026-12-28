@@ -183,18 +183,28 @@ Run it with `:plugin hello /tmp`.
 
 `Q` quits and records the focused directory so the shell can `cd` into it;
 `q` quits without changing the shell directory. A program cannot change its
-parent shell's directory directly, so use the small fish wrapper in
-`contrib/zenithfile.fish`:
+parent shell's directory directly, so each shell needs a small wrapper (Yazi
+works the same way). Put the binary on `PATH` first:
 
-```fish
-cp contrib/zenithfile.fish ~/.config/fish/functions/zenithfile.fish
+```sh
+cargo build --release
+cp target/release/zenithfile ~/.local/bin/zenithfile
 ```
+
+Install the wrapper for your shell:
+
+- fish: `cp contrib/zenithfile.fish ~/.config/fish/functions/zenithfile.fish`
+- zsh: copy `contrib/zenithfile.zsh` to `~/.config/zsh/zenithfile.zsh` and add
+  `source ~/.config/zsh/zenithfile.zsh` to `~/.config/zsh/.zshrc`
+- nushell: copy `contrib/zenithfile.nu` to `~/.config/nushell/zenithfile.nu`
+  and add `source ~/.config/nushell/zenithfile.nu` to
+  `~/.config/nushell/config.nu`
 
 The wrapper passes `--cwd-file` (a temporary file) to the binary, enables tmux
 pane passthrough while it runs, and `cd`s to the recorded directory after a
-Shift+Q quit. Put the release binary on `PATH`, then run `zenithfile`. With
-`cd_on_quit = true` in `config.toml`, every quit changes the directory. `Q`
-also writes Superfile-compatible `cd '<directory>'` to the lastdir state file.
+Shift+Q quit. With `cd_on_quit = true` in `config.toml`, every quit changes the
+directory. `Q` also writes Superfile-compatible `cd '<directory>'` to the
+lastdir state file.
 
 ## Keys
 
@@ -252,7 +262,7 @@ also writes Superfile-compatible `cd '<directory>'` to the lastdir state file.
 | mouse wheel | scroll the focused area (panels, sidebar, jobs, modals) |
 | `Shift+↑/↓` | extend selection up/down |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
-| `q`, `Q` | quit; `Q` leaves the shell in the current directory (use `contrib/zenithfile.fish`), `q` stays put (background jobs ask first) |
+| `q`, `Q` | quit; `Q` leaves the shell in the current directory (use a wrapper from `contrib/`), `q` stays put (background jobs ask first) |
 | `?` | help overlay (`/` fuzzy-search the entries, `q`/`Esc` close) |
 
 ### Yazi-style prefixes
