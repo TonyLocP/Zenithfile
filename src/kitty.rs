@@ -23,24 +23,41 @@ struct TmuxMode {
 fn tmux_mode() -> TmuxMode {
     static MODE: OnceLock<TmuxMode> = OnceLock::new();
     let mode = MODE.get_or_init(|| TmuxMode {
-        in_tmux: std::env::var_os("TMUX").is_some(),
+        // Kitty can set `TMUX=` to an empty string in kitty.conf; only a
+        // non-empty value means this process really runs inside tmux.
+        in_tmux: tmux_env_active(std::env::var_os("TMUX").as_deref()),
     });
     TmuxMode {
         in_tmux: mode.in_tmux,
     }
 }
 
+/// An empty `TMUX=` (set by kitty.conf `env TMUX=`) is not tmux.
+fn tmux_env_active(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty())
+}
+
 fn tmux_passthrough_enabled() -> bool {
-    let Ok(out) = Command::new("tmux")
-        .args(["show-options", "-gv", "allow-passthrough"])
+    // Check the effective value first, so a pane-level
+    // `set -p allow-passthrough on` also counts.
+    let value = Command::new("tmux")
+        .args(["display-message", "-p", "#{allow-passthrough}"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-    else {
-        return false;
-    };
-    let value = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
-    value == "on" || value == "all"
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            Command::new("tmux")
+                .args(["show-options", "-gv", "allow-passthrough"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase())
+        });
+    matches!(value.as_deref(), Some("on" | "all"))
 }
 
 fn looks_like_kitty_terminal(name: &str) -> bool {
@@ -104,7 +121,9 @@ pub fn cell_pixels() -> (u32, u32) {
     if w > 0 && h > 0 {
         (w, h)
     } else {
-        (10, 20)
+        // Generous fallback so the PNG is not undersampled on HiDPI screens
+        // when the terminal does not answer the cell-size query.
+        (16, 32)
     }
 }
 
@@ -358,8 +377,16 @@ fn place(x: u16, y: u16, cols: u16, rows: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64, fit_placement, parse_cell_aspect};
+    use super::{base64, fit_placement, parse_cell_aspect, tmux_env_active};
     use ratatui::layout::Rect;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn empty_tmux_variable_is_not_tmux() {
+        assert!(!tmux_env_active(None));
+        assert!(!tmux_env_active(Some(OsStr::new(""))));
+        assert!(tmux_env_active(Some(OsStr::new("/tmp/tmux-1000/default,1,0"))));
+    }
 
     #[test]
     fn base64_encodes_known_values() {

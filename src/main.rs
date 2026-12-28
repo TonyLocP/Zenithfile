@@ -21,6 +21,7 @@ use std::time::Duration;
 struct Cli {
     paths: Vec<std::path::PathBuf>,
     chooser_file: Option<std::path::PathBuf>,
+    cwd_file: Option<std::path::PathBuf>,
     print_last_dir: bool,
     fix_config: bool,
     fix_hotkeys: bool,
@@ -35,7 +36,7 @@ fn print_paths() {
 }
 
 fn print_debug_info() {
-    println!("infiniteifle {}", env!("CARGO_PKG_VERSION"));
+    println!("zenithfile {}", env!("CARGO_PKG_VERSION"));
     println!();
     println!("System");
     println!("{:<14} {}", "OS:", std::env::consts::OS);
@@ -91,6 +92,7 @@ fn parse_cli() -> Cli {
     let mut out = Cli {
         paths: Vec::new(),
         chooser_file: None,
+        cwd_file: None,
         print_last_dir: false,
         fix_config: false,
         fix_hotkeys: false,
@@ -116,12 +118,13 @@ fn parse_cli() -> Cli {
         match name {
             "-h" | "--help" => {
                 println!(
-                    "infiniteifle {} - terminal file manager\n\nUsage: infiniteifle [OPTIONS] [PATH]...\n\n\
+                    "zenithfile {} - terminal file manager\n\nUsage: zenithfile [OPTIONS] [PATH]...\n\n\
                      Options:\n  -c, --config-file PATH    use another config file\n  \
                      -hf, --hotkey-file PATH   use another hotkeys.toml\n  \
                      -wco, --with-config-override KEY=VALUE\n                            \
                      override a config value (repeatable)\n  \
                      -cf, --chooser-file PATH  write the chosen path to PATH, then exit\n  \
+                     --cwd-file PATH           write the focused directory on cd-quit\n  \
                      -pld, --print-last-dir    print the focused directory on exit\n  \
                      -ld, --lastdir-file       print the path of the lastdir file\n  \
                      pl, --path-list           print configuration and data paths\n  \
@@ -134,7 +137,7 @@ fn parse_cli() -> Cli {
                 std::process::exit(0);
             }
             "-v" | "--version" => {
-                println!("infiniteifle {}", env!("CARGO_PKG_VERSION"));
+                println!("zenithfile {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "-c" | "--config-file" => {
@@ -144,6 +147,9 @@ fn parse_cli() -> Cli {
             }
             "-cf" | "--chooser-file" => {
                 out.chooser_file = value(&mut i).map(std::path::PathBuf::from);
+            }
+            "--cwd-file" => {
+                out.cwd_file = value(&mut i).map(std::path::PathBuf::from);
             }
             "-pld" | "--print-last-dir" => out.print_last_dir = true,
             "-ld" | "--lastdir-file" => {
@@ -183,7 +189,7 @@ fn parse_cli() -> Cli {
             "-fh" | "--fix-hotkeys" => out.fix_hotkeys = true,
             "-fch" | "--fix-config-file" => out.fix_config = true,
             _ if name.starts_with('-') => {
-                eprintln!("infiniteifle: unknown option {name}\nTry --help.");
+                eprintln!("zenithfile: unknown option {name}\nTry --help.");
                 std::process::exit(2);
             }
             _ => out.paths.push(std::path::PathBuf::from(arg)),
@@ -205,7 +211,7 @@ fn main() -> io::Result<()> {
     let loaded = match config::load() {
         Ok(loaded) => loaded,
         Err(err) => {
-            eprintln!("infiniteifle: {err}");
+            eprintln!("zenithfile: {err}");
             std::process::exit(1);
         }
     };
@@ -226,6 +232,7 @@ fn main() -> io::Result<()> {
     install_panic_hook(enhanced);
     let mut app = app::App::new(cli.paths, loaded);
     app.chooser_file = cli.chooser_file;
+    app.cwd_file = cli.cwd_file;
     app.print_last_dir = cli.print_last_dir;
     let result = run(&mut terminal, &mut app, enhanced);
     app.hide_graphics();

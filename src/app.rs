@@ -458,6 +458,7 @@ pub struct App {
     pub video_seek: f64,
     last_dir_check: Instant,
     pub chooser_file: Option<PathBuf>,
+    pub cwd_file: Option<PathBuf>,
     pub print_last_dir: bool,
     pub preview: Preview,
     pub preview_path: Option<PathBuf>,
@@ -644,6 +645,7 @@ impl App {
             video_seek: 0.0,
             last_dir_check: Instant::now(),
             chooser_file: None,
+            cwd_file: None,
             print_last_dir: false,
             preview: Preview::none(),
             preview_path: None,
@@ -3675,9 +3677,19 @@ impl App {
     fn finish_quit(&mut self, cd: bool) {
         if cd || self.cfg.cd_on_quit {
             self.write_last_dir();
+            if let Some(path) = &self.cwd_file {
+                let cwd = self.panel().cwd.clone();
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(path, cwd.display().to_string());
+            }
         } else {
             // Plain `q` must not leave an old `cd` command for the shell wrapper.
             let _ = std::fs::remove_file(config::last_dir_file());
+            if let Some(path) = &self.cwd_file {
+                let _ = std::fs::remove_file(path);
+            }
         }
         self.should_quit = true;
     }

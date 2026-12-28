@@ -1,12 +1,12 @@
 [package]
-name = "infiniteifle"
+name = "zenithfile"
 version = "0.1.0"
 edition = "2021"
 description = "A fast, vim-flavoured terminal file manager inspired by Superfile and Yazi"
 license = "MIT"
 
 [[bin]]
-name = "infiniteifle"
+name = "zenithfile"
 path = "src/main.rs"
 
 [dependencies]

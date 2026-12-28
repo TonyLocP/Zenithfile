@@ -1,4 +1,4 @@
-//! Lua plugins for Infiniteifle.
+//! Lua plugins for Zenithfile.
 //!
 //! Plugins live in `<superfile-config>/plugins/` or in Yazi's
 //! `<yazi-config>/plugins/`. A plugin is `<name>.yazi/main.lua`,
@@ -83,7 +83,7 @@ fn candidate_files(name: &str, root: &Path) -> Vec<PathBuf> {
     ]
 }
 
-/// Find a plugin script by name. A plugin from Infiniteifle's own folder wins over
+/// Find a plugin script by name. A plugin from Zenithfile's own folder wins over
 /// one with the same name from Yazi's folder.
 pub fn find_plugin(name: &str) -> Option<PathBuf> {
     for root in plugin_dirs() {

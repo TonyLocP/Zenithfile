@@ -3,7 +3,7 @@
 //! Yazi stores downscaled previews in a flat temp directory, with each file
 //! named by a 128-bit xxHash of its path and `stat` signature encoded as
 //! unpadded base32. We read from that cache first and write new previews into
-//! it, so Yazi and Infiniteifle share one set of decoded images.
+//! it, so Yazi and Zenithfile share one set of decoded images.
 //!
 //! The layout mirrors Yazi v26.9.1 (`FileSig` + `ChaSig` + `skip`).
 
@@ -231,7 +231,7 @@ pub fn ensure_video(path: &Path) -> Option<PathBuf> {
     fs::create_dir_all(&dir).ok()?;
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".infiniteifle-video-{}-{seq}.jpg", std::process::id()));
+    let tmp = dir.join(format!(".zenithfile-video-{}-{seq}.jpg", std::process::id()));
     let (max_w, max_h, _) = preview_settings();
     let attempt = |seek: &str| -> bool {
         let scale = format!(
@@ -403,7 +403,7 @@ pub fn prepare_png(
     let target = target(source)?;
     let max_w = max_w.max(16);
     let max_h = max_h.max(16);
-    let dir = env::temp_dir().join("infiniteifle-kitty");
+    let dir = env::temp_dir().join("zenithfile-kitty");
     fs::create_dir_all(&dir).ok()?;
     // Key the fitted PNG by the source signature, media kind, seek position and
     // box size, so a repeated view returns immediately without decoding.
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn reuses_existing_yazi_cache_entry() {
-        let dir = env::temp_dir().join(format!("infiniteifle-yazi-test-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("zenithfile-yazi-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let src = dir.join("source.png");
@@ -582,7 +582,7 @@ mod tests {
                     .map(|s| s.success())
                     .unwrap_or(false)
         };
-        let dir = env::temp_dir().join(format!("infiniteifle-media-test-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("zenithfile-media-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 

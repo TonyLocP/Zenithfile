@@ -1,4 +1,4 @@
-# Infiniteifle
+# Zenithfile
 
 A fast, vim-flavoured terminal file manager for Linux, written in Rust and
 inspired by [Superfile](https://github.com/yorukot/superfile) and
@@ -21,7 +21,7 @@ your editor on top of the file manager in the same terminal.
 - Archive previews list the contents of zip, tar, 7z, rar and related files
 - Tabs (workspaces) like Yazi: `tt` opens a new tab and numbers switch tabs
 - Selection is shared across directories inside a tab, like Yazi
-- Lua plugins from Infiniteifle's plugin folder or Yazi's plugin folder (`:plugin`)
+- Lua plugins from Zenithfile's plugin folder or Yazi's plugin folder (`:plugin`)
 - `Q` quits and lets a small shell function `cd` into the current directory
 - Syntax-highlighted previews: built-in lightweight highlighter by default, or
   `bat`/`batcat` when `code_previewer = "bat"`
@@ -30,7 +30,7 @@ your editor on top of the file manager in the same terminal.
 
 ```sh
 cargo build --release
-./target/release/infiniteifle
+./target/release/zenithfile
 ```
 
 Release builds are size-tuned (`opt-level = "z"`, fat LTO, `panic = "abort"`,
@@ -48,13 +48,13 @@ the editor runs. Invalid config values are rejected at startup, missing fields
 are reported unless `ignore_missing_fields = true`, and missing startup paths
 fall back through zoxide (when enabled) then the home directory. With
 `auto_check_update = true`, newer Superfile releases are checked once a day
-using a separate `infiniteifle-lastCheckVersion` cache. With `debug = true`, keypresses
-are appended to `data_dir/infiniteifle.log` (separate from Superfile's own log).
+using a separate `zenithfile-lastCheckVersion` cache. With `debug = true`, keypresses
+are appended to `data_dir/zenithfile.log` (separate from Superfile's own log).
 Quitting with background jobs running asks for confirmation.
 
 ## Configuration
 
-`infiniteifle` reads the same `~/.config/superfile/config.toml` and theme files as
+`zenithfile` reads the same `~/.config/superfile/config.toml` and theme files as
 Superfile. On first run it creates the config, data, state and theme folders and
 writes default `config.toml` and `hotkeys.toml` files when they are missing.
 Supported keys:
@@ -178,18 +178,20 @@ Run it with `:plugin hello /tmp`.
 
 ## cd on quit (Shift+Q)
 
-`Q` quits and writes `cd '<directory>'` to the lastdir file; `q` quits and
-removes that file, so the shell stays where it was. A program cannot change its
+`Q` quits and records the focused directory so the shell can `cd` into it;
+`q` quits without changing the shell directory. A program cannot change its
 parent shell's directory directly, so use the small fish wrapper in
-`contrib/infiniteifle.fish`:
+`contrib/zenithfile.fish`:
 
 ```fish
-cp contrib/infiniteifle.fish ~/.config/fish/functions/infiniteifle.fish
+cp contrib/zenithfile.fish ~/.config/fish/functions/zenithfile.fish
 ```
 
-It runs the binary and `source`s the lastdir file after exit when it exists.
-Put the release binary on `PATH`. With
-`cd_on_quit = true` in `config.toml`, every quit writes the lastdir file.
+The wrapper passes `--cwd-file` (a temporary file) to the binary, enables tmux
+pane passthrough while it runs, and `cd`s to the recorded directory after a
+Shift+Q quit. Put the release binary on `PATH`, then run `zenithfile`. With
+`cd_on_quit = true` in `config.toml`, every quit changes the directory. `Q`
+also writes Superfile-compatible `cd '<directory>'` to the lastdir state file.
 
 ## Keys
 
@@ -227,7 +229,7 @@ Put the release binary on `PATH`. With
 | `:plugin [name] [args]` | run a Lua plugin, or list plugins |
 | `:` | command line: built-in commands (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`); any other input runs in the shell |
 | `>` | SPF prompt: `open <path>`, `split`, or `cd <path>`; paths can be quoted or escaped, and `${VAR}` / `$(cmd)` substitutions work; other input shows an error; stays open after success unless `shell_close_on_success = true`. In an empty prompt, `:` and `>` switch between shell and SPF modes |
-| `Enter`, `o` | open the hovered directory or file: text files open in the editor inside the terminal (`editor`, `$VISUAL`, `$EDITOR`, else `nvim`/`vim`/`vi`/`nano`), terminal programs from `[open_with]` run on top of infiniteifle, and other files use `[open_with]` or `xdg-open` |
+| `Enter`, `o` | open the hovered directory or file: text files open in the editor inside the terminal (`editor`, `$VISUAL`, `$EDITOR`, else `nvim`/`vim`/`vi`/`nano`), terminal programs from `[open_with]` run on top of zenithfile, and other files use `[open_with]` or `xdg-open` |
 | `y`, `x` | yank / cut the selection and copy the paths to the system clipboard at once |
 | `X` | clear the clipboard (also `:clipboard`, `:clear`, or bind `clear_clipboard` in `hotkeys.toml`) |
 | `R` | reverse sort |
@@ -247,7 +249,7 @@ Put the release binary on `PATH`. With
 | mouse wheel | scroll the focused area (panels, sidebar, jobs, modals) |
 | `Shift+↑/↓` | extend selection up/down |
 | input editing | `←`/`→`, `Home`/`End`, `Delete`, `ctrl+a/e/u/k/w` |
-| `q`, `Q` | quit; `Q` writes `lastdir` for `cd`-on-quit shell integration (use `contrib/infiniteifle.fish`), `q` removes it (background jobs ask first) |
+| `q`, `Q` | quit; `Q` leaves the shell in the current directory (use `contrib/zenithfile.fish`), `q` stays put (background jobs ask first) |
 | `?` | help overlay (`/` fuzzy-search the entries, `q`/`Esc` close) |
 
 ### Yazi-style prefixes
@@ -267,16 +269,17 @@ Every prefix shows a which-key menu with its available keys. Copied text goes to
 ## Command line
 
 ```sh
-infiniteifle [PATH]...                 # one panel per path; a file selects itself
-infiniteifle --chooser-file FILE       # e/E write the selection to FILE and quit
-infiniteifle --print-last-dir          # print the focused directory on exit
-infiniteifle path-list                 # config, data and state paths
-infiniteifle path-list --lastdir-file  # the lastdir file used by cd-on-quit
-infiniteifle --config-file FILE        # use another config.toml
-infiniteifle --hotkey-file FILE        # use another hotkeys.toml
-infiniteifle --with-config-override debug=true   # repeatable KEY=VALUE overrides
-infiniteifle --fix-hotkeys             # append missing Superfile hotkeys
-infiniteifle --fix-config-file         # append missing Superfile config fields
+zenithfile [PATH]...                 # one panel per path; a file selects itself
+zenithfile --chooser-file FILE       # e/E write the selection to FILE and quit
+zenithfile --cwd-file FILE           # Q writes the focused directory to FILE
+zenithfile --print-last-dir          # print the focused directory on exit
+zenithfile path-list                 # config, data and state paths
+zenithfile path-list --lastdir-file  # the lastdir file used by cd-on-quit
+zenithfile --config-file FILE        # use another config.toml
+zenithfile --hotkey-file FILE        # use another hotkeys.toml
+zenithfile --with-config-override debug=true   # repeatable KEY=VALUE overrides
+zenithfile --fix-hotkeys             # append missing Superfile hotkeys
+zenithfile --fix-config-file         # append missing Superfile config fields
 ```
 
 `Q` writes `cd '<directory>'` to the state file, matching Superfile's

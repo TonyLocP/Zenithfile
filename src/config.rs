@@ -795,10 +795,10 @@ pub fn hotkey_file_path() -> PathBuf {
 }
 
 pub fn debug_log_path() -> PathBuf {
-    data_dir().join("infiniteifle.log")
+    data_dir().join("zenithfile.log")
 }
 
-/// Append a line to `infiniteifle.log` when `debug = true`, mirroring Superfile's
+/// Append a line to `zenithfile.log` when `debug = true`, mirroring Superfile's
 /// log file without touching the Go binary's log.
 pub fn debug_log(cfg: &Config, message: &str) {
     if !cfg.debug {
@@ -1247,7 +1247,7 @@ pub fn load() -> Result<LoadedConfig, String> {
             .collect();
         if !missing.is_empty() {
             eprintln!(
-                "infiniteifle: config.toml is missing {} field(s): {} (set ignore_missing_fields = true to silence)",
+                "zenithfile: config.toml is missing {} field(s): {} (set ignore_missing_fields = true to silence)",
                 missing.len(),
                 missing.join(", ")
             );
@@ -1335,7 +1335,7 @@ fn upsert_open_with(src: &str, ext: &str, command: &str) -> String {
 }
 
 /// Superfile checks GitHub once a day when `auto_check_update` is enabled.
-/// `infiniteifle` reports newer *Superfile* releases (the behavior it models), using
+/// `zenithfile` reports newer *Superfile* releases (the behavior it models), using
 /// its own cache file so the installed Go Superfile's footprint is untouched.
 pub fn check_for_updates(config: &Config) {
     if !config.auto_check_update || std::env::var_os("SPF_NO_UPDATE_CHECK").is_some() {
@@ -1350,7 +1350,7 @@ pub fn check_for_updates(config: &Config) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let cache = data_dir().join("infiniteifle-lastCheckVersion");
+    let cache = data_dir().join("zenithfile-lastCheckVersion");
     if let Ok(previous) = std::fs::read_to_string(&cache) {
         if let Ok(previous) = previous.trim().parse::<u64>() {
             if now.saturating_sub(previous) < ONE_DAY {
@@ -1378,7 +1378,7 @@ pub fn check_for_updates(config: &Config) {
     };
     if semver_parts(&tag) > semver_parts(BASELINE) {
         println!("A new Superfile version {tag} is available.");
-        println!("infiniteifle currently models Superfile {BASELINE}.");
+        println!("zenithfile currently models Superfile {BASELINE}.");
         println!("See https://github.com/yorukot/superfile/releases/latest");
     }
 }
@@ -1457,7 +1457,7 @@ quoted = "a # b"
     #[test]
     fn fix_flags_append_missing_fields_before_tables() {
         let path = std::env::temp_dir().join(format!(
-            "infiniteifle-fix-test-{}.toml",
+            "zenithfile-fix-test-{}.toml",
             std::process::id()
         ));
         std::fs::write(
