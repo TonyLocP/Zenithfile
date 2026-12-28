@@ -1,9 +1,12 @@
 use crate::clipboard;
 use crate::config::{self, Config, Palette};
 use crate::fs::{self, Entry, TrashItem};
+use crate::kitty;
 use crate::modal::Modal;
+use crate::plugin;
 use crate::vim::{self, Action, Mode, Motion, Vim};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border::Set as BorderSet;
 use ratatui::text::{Line, Span};
@@ -19,12 +22,12 @@ pub struct Panel {
     pub cursor: usize,
     pub offset: usize,
     pub view_height: usize,
-    pub selected: HashSet<PathBuf>,
     pub error: Option<String>,
     pub sort: fs::SortKey,
     pub reverse: bool,
     pub case_sensitive: bool,
     pub filter: String,
+    dir_sig: Option<std::time::SystemTime>,
 }
 
 impl Panel {
@@ -35,12 +38,12 @@ impl Panel {
             cursor: 0,
             offset: 0,
             view_height: 20,
-            selected: HashSet::new(),
             error: None,
             sort: fs::SortKey::Name,
             reverse: false,
             case_sensitive: false,
             filter: String::new(),
+            dir_sig: None,
         };
         p.reload(show_hidden, None);
         p
@@ -76,9 +79,7 @@ impl Panel {
             self.cursor = self.entries.len() - 1;
         }
         self.offset = 0;
-        if self.selected.iter().any(|p| !p.exists()) {
-            self.selected.retain(|p| p.exists());
-        }
+        self.dir_sig = std::fs::metadata(&self.cwd).ok().and_then(|m| m.modified().ok());
     }
 }
 
@@ -98,20 +99,23 @@ impl Sidebar {
     fn build(sections: &[String]) -> Self {
         let home = config::home_dir();
         let mut rows = Vec::new();
-        let pinned: &[(&str, &str, &str)] = &[
-            ("\u{f02dc}", "Home", ""),
-            ("\u{f01c4}", "Desktop", "Desktop"),
-            ("\u{f03d4}", "Downloads", "Downloads"),
-            ("\u{f0219}", "Documents", "Documents"),
-            ("\u{f02e9}", "Pictures", "Pictures"),
-            ("\u{f0381}", "Videos", "Videos"),
-            ("\u{266c}", "Music", "Music"),
-            ("\u{f03e2}", "Templates", "Templates"),
-            ("\u{f0ac}", "PublicShare", "Public"),
+        let pinned: &[(&str, &str, Option<(&str, &str)>)] = &[
+            ("\u{f02dc}", "Home", None),
+            ("\u{f01c4}", "Desktop", Some(("XDG_DESKTOP_DIR", "Desktop"))),
+            ("\u{f03d4}", "Downloads", Some(("XDG_DOWNLOAD_DIR", "Downloads"))),
+            ("\u{f0219}", "Documents", Some(("XDG_DOCUMENTS_DIR", "Documents"))),
+            ("\u{f02e9}", "Pictures", Some(("XDG_PICTURES_DIR", "Pictures"))),
+            ("\u{f0381}", "Videos", Some(("XDG_VIDEOS_DIR", "Videos"))),
+            ("\u{266c}", "Music", Some(("XDG_MUSIC_DIR", "Music"))),
+            ("\u{f03e2}", "Templates", Some(("XDG_TEMPLATES_DIR", "Templates"))),
+            ("\u{f0ac}", "PublicShare", Some(("XDG_PUBLICSHARE_DIR", "Public"))),
         ];
         let mut home_rows = Vec::new();
-        for (icon, label, sub) in pinned {
-            let p = if sub.is_empty() { home.clone() } else { home.join(sub) };
+        for (icon, label, xdg) in pinned {
+            let p = match xdg {
+                Some((key, fallback)) => config::user_dir(key, fallback),
+                None => home.clone(),
+            };
             if p.exists() {
                 home_rows.push(SidebarRow::Item {
                     icon,
@@ -316,8 +320,35 @@ pub enum PreviewKind {
     Info(Vec<String>),
     Image {
         info: String,
-        art: Vec<String>,
+        art: Vec<Line<'static>>,
+        source: Option<PathBuf>,
+        kitty: Option<PathBuf>,
+        video: bool,
+        pdf: bool,
     },
+}
+
+type ImageKey = (PathBuf, usize, usize, u64);
+
+struct ImageJob {
+    key: ImageKey,
+    source: PathBuf,
+    video: bool,
+    pdf: bool,
+    seek: f64,
+    max_w: u32,
+    max_h: u32,
+    cols: usize,
+    rows: usize,
+}
+
+struct ImageJobResult {
+    key: ImageKey,
+    source: PathBuf,
+    cols: usize,
+    rows: usize,
+    png: Option<PathBuf>,
+    pdf: bool,
 }
 
 impl Preview {
@@ -384,6 +415,8 @@ pub struct Job {
     pub done: usize,
     pub total: usize,
     pub path: String,
+    pub finished: bool,
+    pub failed: bool,
 }
 
 enum JobEvent {
@@ -402,6 +435,14 @@ enum JobEvent {
     },
 }
 
+/// State of a background tab. The active tab keeps its panels and selection in
+/// `App.panels` and `App.selected`; `tabs[active_tab]` is `None` while active.
+pub struct TabStash {
+    pub panels: Vec<Panel>,
+    pub active: usize,
+    selected: HashSet<PathBuf>,
+}
+
 pub struct App {
     pub cfg: Config,
     pub palette: Palette,
@@ -410,15 +451,26 @@ pub struct App {
     hotkeys: HashMap<vim::KeySig, Action>,
     pub panels: Vec<Panel>,
     pub active: usize,
+    pub selected: HashSet<PathBuf>,
+    pub tabs: Vec<Option<TabStash>>,
+    pub active_tab: usize,
+    pub tab_titles: Vec<String>,
+    pub video_seek: f64,
+    last_dir_check: Instant,
     pub chooser_file: Option<PathBuf>,
     pub print_last_dir: bool,
     pub preview: Preview,
     pub preview_path: Option<PathBuf>,
     pub preview_open: bool,
+    pub preview_image_rect: Option<Rect>,
+    pub graphics: kitty::Graphics,
     pub preview_offset: usize,
     pub preview_view_height: usize,
     pub preview_view_width: usize,
-    image_art_key: Option<(PathBuf, usize, usize)>,
+    image_art_key: Option<ImageKey>,
+    image_tx: mpsc::Sender<ImageJob>,
+    image_rx: mpsc::Receiver<ImageJobResult>,
+    pub meta_view_rows: usize,
     pub show_hidden: bool,
     pub sidebar: Sidebar,
     pub focus_sidebar: bool,
@@ -431,9 +483,8 @@ pub struct App {
     pub meta_cache_path: Option<PathBuf>,
     pub meta_cache: Vec<(String, String)>,
     pub modal: Option<Modal>,
-    pub registers: HashMap<char, Register>,
     pub unnamed: Option<Register>,
-    pub marks: HashMap<char, PathBuf>,
+    pub linemode: Option<vim::Linemode>,
     pub undo: Vec<UndoOp>,
     pub redo: Vec<UndoOp>,
     last_change: Option<Action>,
@@ -548,6 +599,35 @@ impl App {
             .collect();
         let panels = vec![panel];
         let (job_tx, job_rx) = mpsc::channel();
+        let (image_tx, image_jobs) = mpsc::channel::<ImageJob>();
+        let (image_res_tx, image_rx) = mpsc::channel::<ImageJobResult>();
+        std::thread::spawn(move || {
+            while let Ok(mut job) = image_jobs.recv() {
+                // Drop queued previews the user already scrolled past.
+                while let Ok(newer) = image_jobs.try_recv() {
+                    job = newer;
+                }
+                let png = crate::yacache::prepare_png(
+                    &job.source,
+                    job.video,
+                    job.pdf,
+                    job.seek,
+                    job.max_w,
+                    job.max_h,
+                );
+                let result = ImageJobResult {
+                    key: job.key,
+                    source: job.source,
+                    cols: job.cols,
+                    rows: job.rows,
+                    png,
+                    pdf: job.pdf,
+                };
+                if image_res_tx.send(result).is_err() {
+                    break;
+                }
+            }
+        });
         let mut app = Self {
             preview_open: cfg.default_open_file_preview,
             cfg,
@@ -557,14 +637,25 @@ impl App {
             hotkeys,
             panels,
             active: 0,
+            selected: HashSet::new(),
+            tabs: vec![None],
+            active_tab: 0,
+            tab_titles: vec![String::new()],
+            video_seek: 0.0,
+            last_dir_check: Instant::now(),
             chooser_file: None,
             print_last_dir: false,
             preview: Preview::none(),
             preview_path: None,
+            preview_image_rect: None,
+            graphics: kitty::Graphics::default(),
             preview_offset: 0,
             preview_view_height: 0,
             preview_view_width: 0,
             image_art_key: None,
+            image_tx,
+            image_rx,
+            meta_view_rows: 10,
             show_hidden,
             sidebar,
             focus_sidebar: false,
@@ -577,9 +668,8 @@ impl App {
             meta_cache_path: None,
             meta_cache: Vec::new(),
             modal: None,
-            registers: HashMap::new(),
             unnamed: None,
-            marks: HashMap::new(),
+            linemode: None,
             undo: Vec::new(),
             redo: Vec::new(),
             last_change: None,
@@ -656,8 +746,8 @@ impl App {
 
     pub fn tick(&mut self) {
         self.poll_jobs();
+        self.auto_refresh();
         if self.jobs.is_empty() {
-            self.focus_jobs = false;
             self.job_cursor = 0;
         } else {
             self.job_cursor = self.job_cursor.min(self.jobs.len() - 1);
@@ -665,7 +755,92 @@ impl App {
         if let Some(modal) = self.modal.as_mut() {
             modal.tick();
         }
+        self.poll_image_jobs();
         self.render_image_preview();
+    }
+
+    /// Reload panels whose directory changed on disk (once per second), like
+    /// Yazi's auto refresh. Keeps the hovered name when it still exists.
+    fn auto_refresh(&mut self) {
+        if self.last_dir_check.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.last_dir_check = Instant::now();
+        let hidden = self.show_hidden;
+        let mut changed = false;
+        for panel in &mut self.panels {
+            let sig = std::fs::metadata(&panel.cwd).ok().and_then(|m| m.modified().ok());
+            if sig != panel.dir_sig {
+                let select = panel.current().map(|entry| entry.name.clone());
+                panel.reload(hidden, select.as_deref());
+                changed = true;
+            }
+        }
+        if changed {
+            self.preview_path = None;
+            self.refresh_preview();
+        }
+    }
+
+    fn poll_image_jobs(&mut self) {
+        while let Ok(result) = self.image_rx.try_recv() {
+            if self.image_art_key.as_ref() != Some(&result.key) {
+                continue;
+            }
+            let mut fallback_pdf = false;
+            if let PreviewKind::Image { art, kitty, .. } = &mut self.preview.kind {
+                if let Some(png) = result.png {
+                    *kitty = Some(png);
+                    *art = Vec::new();
+                } else {
+                    *kitty = None;
+                    if result.pdf {
+                        fallback_pdf = true;
+                    } else {
+                        *art = chafa_art(&result.source, result.cols, result.rows);
+                    }
+                }
+            }
+            if fallback_pdf {
+                let lines = pdf_text(&result.source, self.palette);
+                self.preview = Preview {
+                    kind: PreviewKind::Text(lines),
+                };
+                self.image_art_key = None;
+            }
+        }
+    }
+
+    /// Push or remove the Kitty image for the current preview. Call after each
+    /// frame draw, because the draw pass records the preview rectangle.
+    pub fn sync_graphics(&mut self) {
+        let wanted = if self.preview_open
+            && self.modal.is_none()
+            && self.quit_confirm.is_none()
+            && self.delete_confirm.is_none()
+            && self.rename_confirm.is_none()
+        {
+            if let PreviewKind::Image {
+                kitty: Some(png), ..
+            } = &self.preview.kind
+            {
+                self.preview_image_rect.map(|rect| (png.clone(), rect))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        match wanted {
+            Some((png, rect)) => self.graphics.sync(Some((&png, rect))),
+            None => self.graphics.sync(None),
+        }
+    }
+
+    /// Remove the terminal image before leaving the TUI or running a program.
+    pub fn hide_graphics(&mut self) {
+        self.graphics.hide();
+        self.preview_image_rect = None;
     }
 
     fn poll_jobs(&mut self) {
@@ -694,7 +869,28 @@ impl App {
                     paths,
                     error,
                 } => {
-                    self.jobs.retain(|job| job.id != id);
+                    let failed = result.is_err();
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+                        job.finished = true;
+                        job.failed = failed;
+                        job.label = if failed {
+                            "Failed".to_string()
+                        } else {
+                            match kind {
+                                JobKind::Copy => "Copied",
+                                JobKind::Move => "Moved",
+                                JobKind::Trash => "Trashed",
+                                JobKind::Delete => "Deleted",
+                            }
+                            .to_string()
+                        };
+                        if job.total == 0 {
+                            job.total = 1;
+                            job.done = 1;
+                        } else {
+                            job.done = job.total;
+                        }
+                    }
                     match result {
                         Ok(JobResult::Transferred(pairs)) => {
                             if pairs.is_empty() {
@@ -704,6 +900,9 @@ impl App {
                                 let op = if kind == JobKind::Copy {
                                     UndoOp::Copy(pairs)
                                 } else {
+                                    for (from, _) in &pairs {
+                                        self.selected.remove(from);
+                                    }
                                     UndoOp::Move(pairs)
                                 };
                                 self.push_undo(op);
@@ -717,7 +916,7 @@ impl App {
                                 self.error("nothing to trash");
                             } else {
                                 for path in &paths {
-                                    self.panel_mut().selected.remove(path);
+                                    self.selected.remove(path);
                                 }
                                 let count = items.len();
                                 self.push_undo(UndoOp::Trash(items));
@@ -731,7 +930,7 @@ impl App {
                                 self.error("nothing deleted");
                             } else {
                                 for path in &paths {
-                                    self.panel_mut().selected.remove(path);
+                                    self.selected.remove(path);
                                 }
                                 self.visual_anchor = None;
                                 self.reload_panel(None);
@@ -885,6 +1084,8 @@ impl App {
             done: 0,
             total: 0,
             path: String::new(),
+            finished: false,
+            failed: false,
         });
         id
     }
@@ -896,28 +1097,77 @@ impl App {
         if !self.preview_open || self.preview_view_width == 0 || self.preview_view_height == 0 {
             return;
         }
-        let Some(path) = self.preview_path.clone() else {
-            return;
+        let (source, video, pdf) = match &self.preview.kind {
+            PreviewKind::Image {
+                source: Some(source),
+                video,
+                pdf,
+                ..
+            } => (source.clone(), *video, *pdf),
+            _ => return,
         };
-        if !matches!(self.preview.kind, PreviewKind::Image { .. }) {
-            return;
-        }
         let key = (
-            path.clone(),
+            source.clone(),
             self.preview_view_width,
             self.preview_view_height,
+            if video {
+                (self.video_seek * 1000.0).round() as u64
+            } else {
+                0
+            },
         );
         if self.image_art_key.as_ref() == Some(&key) {
             return;
         }
+        if kitty::supported() {
+            self.image_art_key = Some(key.clone());
+            if let PreviewKind::Image { art, kitty, .. } = &mut self.preview.kind {
+                *art = Vec::new();
+                *kitty = None;
+            }
+            let (cw, ch) = kitty::cell_pixels();
+            let cols = self.preview_view_width.saturating_sub(1).max(1);
+            let rows = self.preview_view_height.max(1);
+            let max_w = cols as u32 * cw;
+            let max_h = rows as u32 * ch;
+            let _ = self.image_tx.send(ImageJob {
+                key,
+                source,
+                video,
+                pdf,
+                seek: self.video_seek,
+                max_w,
+                max_h,
+                cols,
+                rows,
+            });
+            return;
+        }
+        if pdf {
+            let lines = pdf_text(&source, self.palette);
+            self.image_art_key = Some(key);
+            self.preview = Preview {
+                kind: PreviewKind::Text(lines),
+            };
+            return;
+        }
+        let source = if video {
+            crate::yacache::ensure_video(&source).unwrap_or(source)
+        } else {
+            source
+        };
         let art = chafa_art(
-            &path,
+            &source,
             self.preview_view_width.saturating_sub(1),
             self.preview_view_height,
         );
         self.image_art_key = Some(key);
-        if let PreviewKind::Image { art: slot, .. } = &mut self.preview.kind {
+        if let PreviewKind::Image {
+            art: slot, kitty, ..
+        } = &mut self.preview.kind
+        {
             *slot = art;
+            *kitty = None;
         }
     }
 
@@ -1009,10 +1259,6 @@ impl App {
             return;
         }
         if matches!(self.vim.mode, Mode::Normal | Mode::Visual) {
-            if key.code == KeyCode::Tab {
-                self.next_panel();
-                return;
-            }
             if key.code == KeyCode::BackTab {
                 self.prev_panel();
                 return;
@@ -1029,9 +1275,13 @@ impl App {
                 self.handle_sidebar_key(key);
                 return;
             }
+            if key.code == KeyCode::Tab {
+                self.apply(Action::OpenMeta);
+                return;
+            }
             if key.code == KeyCode::Esc {
-                let cleared = if !self.panel().selected.is_empty() {
-                    self.panel_mut().selected.clear();
+                let cleared = if !self.selected.is_empty() {
+                    self.selected.clear();
                     self.info("selection cleared");
                     true
                 } else if self.search_query.is_some() {
@@ -1081,6 +1331,20 @@ impl App {
                 }
             }
         }
+        if matches!(self.vim.mode, Mode::Normal | Mode::Visual)
+            && !self.vim.pending()
+            && self.tabs.len() > 1
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+        {
+            if let KeyCode::Char(c @ '1'..='9') = key.code {
+                let idx = c.to_digit(10).unwrap_or(0) as usize - 1;
+                if idx < self.tabs.len() {
+                    self.switch_tab(idx);
+                    return;
+                }
+            }
+        }
         let was_normal_or_visual = matches!(self.vim.mode, Mode::Normal | Mode::Visual);
         let was_pending = self.vim.pending();
         let mut action = self.vim.handle(key);
@@ -1090,13 +1354,7 @@ impl App {
             if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
                 let override_builtin =
                     hotkey_override(&action, &custom, self.vim.mode == Mode::Visual);
-                if override_builtin && (!self.vim.pending() || matches!(action, Action::Nop)) {
-                    // If vim started a pending sequence (e.g. mark on 'm') but the
-                    // user explicitly configured this key in Superfile hotkeys, honor
-                    // the configured command.
-                    if self.vim.pending() {
-                        self.vim.clear_pending();
-                    }
+                if override_builtin && !self.vim.pending() {
                     match &custom {
                         Action::CommandStart => {
                             self.vim.start_input(Mode::Command, String::new());
@@ -1120,13 +1378,13 @@ impl App {
                             } else if self.vim.mode == Mode::Visual {
                                 self.vim.mode = Mode::Normal;
                                 self.visual_anchor = None;
-                                self.panel_mut().selected.clear();
+                                self.selected.clear();
                                 action = Action::VisualExit;
                             } else {
                                 self.vim.mode = Mode::Visual;
                                 self.visual_anchor = Some(self.panel().cursor);
                                 if let Some(entry) = self.panel().current().cloned() {
-                                    self.panel_mut().selected.insert(entry.path);
+                                    self.selected.insert(entry.path);
                                 }
                                 action = Action::VisualStart;
                             }
@@ -1268,6 +1526,9 @@ impl App {
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => self.sidebar.select_next(true),
             KeyCode::Char('k') | KeyCode::Up => self.sidebar.select_next(false),
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.focus_sidebar = false
+            }
             KeyCode::Esc if !self.sidebar.filter.is_empty() => {
                 self.sidebar.filter.clear();
                 self.sidebar.reset_cursor();
@@ -1275,6 +1536,7 @@ impl App {
             KeyCode::Tab | KeyCode::Esc | KeyCode::Char('h') => self.focus_sidebar = false,
             KeyCode::Char('/') => self.sidebar.filter_input = true,
             KeyCode::Char('r') => self.start_sidebar_rename(),
+            KeyCode::Char('P') => self.unpin_sidebar_selected(),
             KeyCode::Enter | KeyCode::Char('l') => {
                 if let Some(path) = self.sidebar.selected_path().cloned() {
                     if path.exists() {
@@ -1317,7 +1579,9 @@ impl App {
             KeyCode::PageUp => self.meta_offset = self.meta_offset.saturating_sub(10),
             KeyCode::Char('g') | KeyCode::Home => self.meta_offset = 0,
             KeyCode::Char('G') | KeyCode::End => self.meta_offset = usize::MAX / 2,
-            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => self.focus_meta = false,
+            KeyCode::Esc | KeyCode::Tab | KeyCode::Char('h') | KeyCode::Char('q') => {
+                self.focus_meta = false
+            }
             _ => {}
         }
     }
@@ -1347,7 +1611,9 @@ impl App {
                     };
                 }
             }
-            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => self.focus_jobs = false,
+            KeyCode::Esc | KeyCode::Tab | KeyCode::Char('h') | KeyCode::Char('q') => {
+                self.focus_jobs = false
+            }
             KeyCode::Enter => {
                 if let Some(job) = self.jobs.get(self.job_cursor) {
                     self.info(format!("{} {}: {}", job.label, job.path, if job.total > 0 { format!("{}/{}", job.done, job.total) } else { "starting".to_string() }));
@@ -1358,6 +1624,10 @@ impl App {
     }
 
     fn handle_modal_key(&mut self, key: KeyEvent) {
+        if matches!(self.modal, Some(Modal::Meta(_))) {
+            self.handle_meta_modal_key(key);
+            return;
+        }
         let mut key = key;
         if let Some(custom) = self.hotkeys.get(&vim::KeySig::from_event(key)).cloned() {
             let remap = match &self.modal {
@@ -1386,7 +1656,11 @@ impl App {
                     }
                     _ => None,
                 },
-                Some(Modal::Zoxide(_)) | Some(Modal::Find(_)) => match custom {
+                Some(Modal::Zoxide(_))
+                | Some(Modal::Find(_))
+                | Some(Modal::Rg(_))
+                | Some(Modal::OpenWith(_))
+                | Some(Modal::Cd(_)) => match custom {
                     Action::ConfirmTyping if key.code != KeyCode::Enter => Some(KeyCode::Enter),
                     Action::CancelTyping if key.code != KeyCode::Esc => Some(KeyCode::Esc),
                     Action::Move(Motion::Up, _)
@@ -1468,6 +1742,127 @@ impl App {
                     _ => self.set_sort(fs::SortKey::Natural, current_rev),
                 }
             }
+            ModalOutcome::Launch(choice) => {
+                let target = match self.modal.as_ref() {
+                    Some(Modal::OpenWith(m)) => m.target.clone(),
+                    _ => return,
+                };
+                self.modal = None;
+                self.launch_program(&target, &choice);
+            }
+            ModalOutcome::SetDefault(choice) => {
+                let target = match self.modal.as_ref() {
+                    Some(Modal::OpenWith(m)) => m.target.clone(),
+                    _ => return,
+                };
+                let ext = target
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if ext.is_empty() {
+                    self.modal = None;
+                    self.error("file has no extension");
+                    return;
+                }
+                let command = choice.command_line();
+                self.modal = None;
+                match config::save_open_with(&ext, &command) {
+                    Ok(()) => {
+                        self.cfg.open_with.insert(ext.clone(), command);
+                        self.image_art_key = None;
+                        self.info(format!("default app for .{ext} is now {}", choice.name));
+                    }
+                    Err(err) => self.error(format!("cannot save default app: {err}")),
+                }
+            }
+        }
+    }
+
+    /// Yazi-style file info spotter opened by Tab: j/k select a line, h/l
+    /// swipe to the previous/next file, y copies the line, cc copies the value.
+    fn handle_meta_modal_key(&mut self, key: KeyEvent) {
+        let data = crate::ui::meta_lines(self);
+        let len = data.len();
+        let rows = self.meta_view_rows.max(1);
+        let (mut cursor, mut c_pending) = match self.modal.as_ref() {
+            Some(Modal::Meta(m)) => (m.cursor.min(len.saturating_sub(1)), m.c_pending),
+            _ => return,
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q') | KeyCode::Char('I') => {
+                self.modal = None;
+                return;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                cursor = (cursor + 1).min(len.saturating_sub(1));
+                c_pending = false;
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                cursor = cursor.saturating_sub(1);
+                c_pending = false;
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                cursor = 0;
+                c_pending = false;
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                cursor = len.saturating_sub(1);
+                c_pending = false;
+            }
+            KeyCode::Char('h') | KeyCode::Left => {
+                if let Some(Modal::Meta(m)) = self.modal.as_mut() {
+                    m.c_pending = false;
+                }
+                self.motion(Motion::Up, 1);
+                return;
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                if let Some(Modal::Meta(m)) = self.modal.as_mut() {
+                    m.c_pending = false;
+                }
+                self.motion(Motion::Down, 1);
+                return;
+            }
+            KeyCode::Char('y') => {
+                c_pending = false;
+                if let Some((label, value)) = data.get(cursor) {
+                    let line = format!("{label}: {value}");
+                    self.copy_text(line, "metadata line");
+                }
+            }
+            KeyCode::Char('c') => {
+                if c_pending {
+                    c_pending = false;
+                    if let Some((_, value)) = data.get(cursor) {
+                        self.copy_text(value.clone(), "metadata value");
+                    }
+                } else {
+                    c_pending = true;
+                }
+            }
+            _ => c_pending = false,
+        }
+        if let Some(Modal::Meta(m)) = self.modal.as_mut() {
+            m.cursor = cursor;
+            m.c_pending = c_pending;
+            if m.cursor < m.offset {
+                m.offset = m.cursor;
+            } else if m.cursor >= m.offset + rows {
+                m.offset = m.cursor + 1 - rows;
+            }
+        }
+    }
+
+    fn open_entry(&mut self, entry: Entry) {
+        if entry.is_dir {
+            self.goto_path(entry.path, None);
+        } else if self.chooser_file.is_some() {
+            let paths = self.copy_targets();
+            if !self.choose_paths(&paths) {
+                self.open_external(&entry.path);
+            }
+        } else {
+            self.open_external(&entry.path);
         }
     }
 
@@ -1485,22 +1880,17 @@ impl App {
             Action::Enter => {
                 if self.vim.mode == Mode::Visual {
                     if let Some(entry) = self.panel().current().cloned() {
-                        let panel = self.panel_mut();
-                        if !panel.selected.remove(&entry.path) {
-                            panel.selected.insert(entry.path);
+                        if !self.selected.remove(&entry.path) {
+                            self.selected.insert(entry.path);
                         }
                     }
                 } else if let Some(entry) = self.panel().current().cloned() {
-                    if entry.is_dir {
-                        self.goto_path(entry.path, None);
-                    } else if self.chooser_file.is_some() {
-                        let paths = self.copy_targets();
-                        if !self.choose_paths(&paths) {
-                            self.open_external(&entry.path);
-                        }
-                    } else {
-                        self.open_external(&entry.path);
-                    }
+                    self.open_entry(entry);
+                }
+            }
+            Action::Open => {
+                if let Some(entry) = self.panel().current().cloned() {
+                    self.open_entry(entry);
                 }
             }
             Action::Parent => {
@@ -1518,36 +1908,36 @@ impl App {
                     return;
                 }
                 let path = self.panel().entries[self.panel().cursor].path.clone();
-                let panel = self.panel_mut();
-                if !panel.selected.remove(&path) {
-                    panel.selected.insert(path);
+                if !self.selected.remove(&path) {
+                    self.selected.insert(path);
                 }
                 self.motion(if down { Motion::Down } else { Motion::Up }, 1);
             }
             Action::VisualStart => {
                 self.visual_anchor = Some(self.panel().cursor);
                 if let Some(entry) = self.panel().current().cloned() {
-                    self.panel_mut().selected.insert(entry.path);
+                    self.selected.insert(entry.path);
                 }
             }
             Action::VisualExit => {
                 self.visual_anchor = None;
-                self.panel_mut().selected.clear();
+                self.selected.clear();
             }
             Action::Trash(n, up) => {
-                let indices = self.target_indices(n, up);
+                let paths = self.target_paths(n, up);
                 self.visual_anchor = None;
-                self.trash_indices(&indices);
+                self.request_delete(paths, false);
             }
             Action::Yank(n, up) => {
-                let indices = self.target_indices(n, up);
-                self.yank_indices(&indices, false);
+                let paths = self.target_paths(n, up);
+                self.yank_paths(&paths, false);
             }
             Action::Cut(n, up) => {
-                let indices = self.target_indices(n, up);
-                self.yank_indices(&indices, true);
+                let paths = self.target_paths(n, up);
+                self.yank_paths(&paths, true);
             }
             Action::Paste => self.paste(),
+            Action::ClearClipboard => self.clear_clipboard(),
             Action::Repeat => {}
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
@@ -1627,20 +2017,20 @@ impl App {
                     self.edit_path_mode(&cwd, true);
                 }
             }
-            Action::SetMark(c) => {
-                self.marks.insert(c, self.panel().cwd.clone());
-                self.info(format!("mark '{}' set to {}", c, self.panel().cwd.display()));
-            }
-            Action::JumpMark(c) => match self.marks.get(&c).cloned() {
-                Some(path) if path.exists() => self.goto_path(path, None),
-                Some(path) => self.error(format!("mark '{}' path missing: {}", c, path.display())),
-                None => self.error(format!("mark '{}' is not set", c)),
-            },
             Action::Fd => {
                 if !self.cfg.find_file_support {
                     self.error("find_file_support is disabled in config.toml");
                 } else if self.modal.is_none() {
                     self.modal = Some(Modal::find(self.panel().cwd.clone(), self.show_hidden));
+                }
+            }
+            Action::RgSearch => {
+                if self.modal.is_none() {
+                    self.modal = Some(Modal::rg(
+                        self.panel().cwd.clone(),
+                        self.show_hidden,
+                        String::new(),
+                    ));
                 }
             }
             Action::Zoxide => {
@@ -1654,9 +2044,8 @@ impl App {
             Action::ToggleSelect => {
                 if let Some(entry) = self.panel().current() {
                     let path = entry.path.clone();
-                    let panel = self.panel_mut();
-                    if !panel.selected.remove(&path) {
-                        panel.selected.insert(path);
+                    if !self.selected.remove(&path) {
+                        self.selected.insert(path);
                     }
                 }
                 let next = (self.panel().cursor + 1)
@@ -1695,18 +2084,14 @@ impl App {
             }
             Action::GotoHome => self.goto_checked(config::home_dir()),
             Action::GotoConfig => self.goto_checked(config::home_dir().join(".config")),
-            Action::GotoDownloads => self.goto_checked(config::home_dir().join("Downloads")),
-            Action::GotoProjects => {
-                let home = config::home_dir();
-                let projects = home.join("Projects");
-                let pictures = home.join("Pictures");
-                if projects.is_dir() {
-                    self.goto_checked(projects);
-                } else if pictures.is_dir() {
-                    self.goto_checked(pictures);
-                } else {
-                    self.goto_checked(home);
-                }
+            Action::GotoDownloads => {
+                self.goto_checked(config::user_dir("XDG_DOWNLOAD_DIR", "Downloads"))
+            }
+            Action::GotoPictures => {
+                self.goto_checked(config::user_dir("XDG_PICTURES_DIR", "Pictures"))
+            }
+            Action::GotoVideos => {
+                self.goto_checked(config::user_dir("XDG_VIDEOS_DIR", "Videos"))
             }
             Action::GotoTmp => self.goto_checked(PathBuf::from("/tmp")),
             Action::GotoTrash => {
@@ -1727,9 +2112,11 @@ impl App {
             Action::CopyUrl => self.copy_urls(false),
             Action::CopyDirUrl => self.copy_urls(true),
             Action::DeleteForever => {
-                let indices = self.target_indices(1, false);
+                let paths = self.target_paths(1, false);
                 self.visual_anchor = None;
-                self.delete_indices(&indices);
+                if !paths.is_empty() {
+                    self.request_delete(paths, true);
+                }
             }
             Action::Compress => self.compress(),
             Action::Extract => self.extract(),
@@ -1752,8 +2139,19 @@ impl App {
             }
             Action::NewPanel => self.new_panel(),
             Action::ClosePanel => self.close_panel(),
+            Action::TabNew => self.new_tab(),
+            Action::TabClose => self.close_tab(),
+            Action::TabNext => self.next_tab(),
+            Action::TabPrev => self.prev_tab(),
+            Action::TabSwap(delta) => self.swap_tab(delta),
+            Action::TabRename => {
+                self.vim.start_input(Mode::Command, "tabrename ".to_string());
+            }
             Action::NextPanel => self.next_panel(),
             Action::PrevPanel => self.prev_panel(),
+            Action::SeekVideo(delta) => self.seek_video(delta as f64),
+            Action::PlayVideo => self.play_video(),
+            Action::Plugin(spec) => self.run_plugin(&spec),
             Action::ShellStart => {}
             Action::ShellCommit(cmd) => self.run_spf_prompt(&cmd),
             Action::ShellCancel => self.shell_result = None,
@@ -1763,9 +2161,11 @@ impl App {
             Action::SortExt(rev) => self.set_sort(fs::SortKey::Ext, rev),
             Action::SortNatural(rev) => self.set_sort(fs::SortKey::Natural, rev),
             Action::FocusSidebar => {
-                self.focus_sidebar = true;
-                self.focus_jobs = false;
-                self.focus_meta = false;
+                self.focus_sidebar = !self.focus_sidebar;
+                if self.focus_sidebar {
+                    self.focus_jobs = false;
+                    self.focus_meta = false;
+                }
             }
             Action::FocusMetadata => {
                 if !self.show_footer {
@@ -1782,8 +2182,6 @@ impl App {
             Action::FocusJobs => {
                 if !self.show_footer {
                     self.error("footer is hidden");
-                } else if self.jobs.is_empty() {
-                    self.error("no processes");
                 } else {
                     self.focus_jobs = !self.focus_jobs;
                     if self.focus_jobs {
@@ -1792,6 +2190,15 @@ impl App {
                     }
                     self.job_cursor = 0;
                 }
+            }
+            Action::DirPicker => {
+                if self.modal.is_none() {
+                    self.modal = Some(Modal::cd(self.panel().cwd.clone()));
+                }
+            }
+            Action::SetLinemode(mode) => {
+                self.linemode = Some(mode);
+                self.info(format!("linemode: {}", mode.label()));
             }
             Action::OpenSort => {
                 if self.modal.is_none() {
@@ -1808,6 +2215,15 @@ impl App {
             Action::OpenMeta => {
                 if self.modal.is_none() && self.panel().current().is_some() {
                     self.modal = Some(Modal::meta());
+                }
+            }
+            Action::OpenWith => {
+                if self.modal.is_none() {
+                    if let Some(entry) = self.panel().current().cloned() {
+                        self.modal = Some(Modal::open_with(entry.path, &self.cfg.open_with));
+                    } else {
+                        self.error("no file selected");
+                    }
                 }
             }
             Action::QuitCd => self.request_quit(true),
@@ -1846,8 +2262,6 @@ impl App {
             Motion::Top => 0,
             Motion::Middle => (self.panel().offset + half).min(len - 1),
             Motion::Bottom => (self.panel().offset + self.panel().view_height.saturating_sub(1)).min(len - 1),
-            Motion::HalfUp => cursor.saturating_sub(half * n),
-            Motion::HalfDown => (cursor + half * n).min(len - 1),
             Motion::PageUp => cursor.saturating_sub(page * n),
             Motion::PageDown => (cursor + page * n).min(len - 1),
         };
@@ -1856,11 +2270,18 @@ impl App {
             if let Some(anchor) = self.visual_anchor {
                 let cur = self.panel().cursor;
                 let (lo, hi) = if anchor <= cur { (anchor, cur) } else { (cur, anchor) };
-                let panel = self.panel_mut();
-                panel.selected.clear();
+                let current_dir: Vec<PathBuf> = self
+                    .panel()
+                    .entries
+                    .iter()
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                for path in &current_dir {
+                    self.selected.remove(path);
+                }
                 for i in lo..=hi {
-                    if let Some(entry) = panel.entries.get(i) {
-                        panel.selected.insert(entry.path.clone());
+                    if let Some(entry) = self.panel().entries.get(i) {
+                        self.selected.insert(entry.path.clone());
                     }
                 }
             }
@@ -1951,7 +2372,6 @@ impl App {
         let panel = self.panel_mut();
         panel.cursor = 0;
         panel.offset = 0;
-        panel.selected.clear();
         panel.filter.clear();
         self.visual_anchor = None;
         self.search_query = None;
@@ -1962,7 +2382,9 @@ impl App {
         self.reload_panel(select);
     }
 
-    fn target_indices(&self, n: u32, up: bool) -> Vec<usize> {
+    /// Paths an operation applies to: the visual range, the counted range, the
+    /// selection (which can span directories), or the hovered file.
+    fn target_paths(&self, n: u32, up: bool) -> Vec<PathBuf> {
         let len = self.panel().entries.len();
         if len == 0 {
             return Vec::new();
@@ -1974,44 +2396,38 @@ impl App {
             } else {
                 (cursor, anchor)
             };
-            return (lo..=hi).collect();
+            return (lo..=hi)
+                .filter_map(|i| self.panel().entries.get(i).map(|e| e.path.clone()))
+                .collect();
         }
         if n > 1 {
             let count = (n - 1) as usize;
-            if up {
-                let lo = cursor.saturating_sub(count);
-                return (lo..=cursor).collect();
-            }
-            let hi = (cursor + count).min(len - 1);
-            return (cursor..=hi).collect();
-        }
-        if !self.panel().selected.is_empty() {
-            let mut idx: Vec<usize> = self
-                .panel()
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| self.panel().selected.contains(&e.path))
-                .map(|(i, _)| i)
+            let (lo, hi) = if up {
+                (cursor.saturating_sub(count), cursor)
+            } else {
+                (cursor, (cursor + count).min(len - 1))
+            };
+            return (lo..=hi)
+                .filter_map(|i| self.panel().entries.get(i).map(|e| e.path.clone()))
                 .collect();
-            if idx.is_empty() {
-                idx.push(cursor);
+        }
+        if !self.selected.is_empty() {
+            let mut paths: Vec<PathBuf> = self
+                .selected
+                .iter()
+                .filter(|path| path.exists())
+                .cloned()
+                .collect();
+            paths.sort();
+            if !paths.is_empty() {
+                return paths;
             }
-            idx.sort_unstable();
-            return idx;
         }
-        vec![cursor]
-    }
-
-    fn trash_indices(&mut self, indices: &[usize]) {
-        let paths: Vec<PathBuf> = indices
-            .iter()
-            .filter_map(|&i| self.panel().entries.get(i).map(|e| e.path.clone()))
-            .collect();
-        if paths.is_empty() {
-            return;
-        }
-        self.request_delete(paths, false);
+        self.panel()
+            .current()
+            .map(|e| e.path.clone())
+            .into_iter()
+            .collect()
     }
 
     fn request_delete(&mut self, paths: Vec<PathBuf>, permanent: bool) {
@@ -2038,49 +2454,69 @@ impl App {
             return;
         }
         let paths: Vec<PathBuf> = self.panel().entries.iter().map(|e| e.path.clone()).collect();
-        let all = paths.iter().all(|path| self.panel().selected.contains(path));
+        let all = paths.iter().all(|path| self.selected.contains(path));
         if all {
-            self.panel_mut().selected.clear();
-            self.info("selection cleared");
+            for path in &paths {
+                self.selected.remove(path);
+            }
+            if self.selected.is_empty() {
+                self.info("selection cleared");
+            } else {
+                self.info(format!("selection: {} item(s)", self.selected.len()));
+            }
         } else {
-            self.panel_mut().selected.extend(paths);
-            self.info(format!("selected {} item(s)", self.panel().entries.len()));
+            let count = paths.len();
+            self.selected.extend(paths);
+            self.info(format!("selected {} item(s)", count));
         }
     }
 
-    fn yank_indices(&mut self, indices: &[usize], cut: bool) {
-        let paths: Vec<PathBuf> = indices
-            .iter()
-            .filter_map(|&i| self.panel().entries.get(i).map(|e| e.path.clone()))
-            .collect();
+    fn yank_paths(&mut self, paths: &[PathBuf], cut: bool) {
         if paths.is_empty() {
             return;
         }
         let count = paths.len();
-        let reg = Register { paths, cut };
-        match self.vim.register {
-            Some(c) => {
-                self.registers.insert(c, reg);
-                self.info(format!("{} {} item(s) into register \"{}\"", if cut { "cut" } else { "yanked" }, count, c));
-            }
-            None => {
-                self.unnamed = Some(reg);
-                self.info(format!("{} {} item(s)", if cut { "cut" } else { "yanked" }, count));
-            }
+        let text = paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let copied = clipboard::copy(&text);
+        self.unnamed = Some(Register { paths: paths.to_vec(), cut });
+        match copied {
+            Ok(()) => self.info(format!(
+                "{} {} item(s); copied to the clipboard",
+                if cut { "cut" } else { "yanked" },
+                count
+            )),
+            Err(e) => self.error(format!(
+                "{} {} item(s); system clipboard failed: {e}",
+                if cut { "cut" } else { "yanked" },
+                count
+            )),
         }
         if cut {
-            self.panel_mut().selected.clear();
+            self.selected.clear();
         }
         self.visual_anchor = None;
     }
 
+    fn clear_clipboard(&mut self) {
+        let had_content = self.unnamed.is_some();
+        self.unnamed = None;
+        match clipboard::clear() {
+            Ok(()) => self.info(if had_content {
+                "clipboard cleared"
+            } else {
+                "clipboard cleared (it was already empty)"
+            }),
+            Err(e) => self.error(format!("clipboard cleared locally; system clipboard: {e}")),
+        }
+    }
+
     fn paste(&mut self) {
-        let reg = match self.vim.register {
-            Some(c) => self.registers.get(&c).cloned(),
-            None => self.unnamed.clone(),
-        };
-        let Some(reg) = reg else {
-            self.error("register is empty");
+        let Some(reg) = self.unnamed.clone() else {
+            self.error("clipboard is empty");
             return;
         };
         let cwd = self.panel().cwd.clone();
@@ -2104,11 +2540,7 @@ impl App {
     fn undo(&mut self) {
         let trash_files = config::xdg_data_home().join("Trash/files");
         if self.panel().cwd.starts_with(&trash_files) {
-            let indices = self.target_indices(1, false);
-            let paths: Vec<PathBuf> = indices
-                .iter()
-                .filter_map(|&i| self.panel().entries.get(i).map(|e| e.path.clone()))
-                .collect();
+            let paths = self.target_paths(1, false);
             if paths.is_empty() {
                 self.error("nothing to restore");
                 return;
@@ -2564,7 +2996,297 @@ impl App {
         self.preview_path = None;
         self.preview_offset = 0;
         self.image_art_key = None;
+        self.video_seek = 0.0;
         self.refresh_preview();
+    }
+
+    fn after_tab_switch(&mut self) {
+        self.focus_sidebar = false;
+        self.focus_jobs = false;
+        self.focus_meta = false;
+        self.visual_anchor = None;
+        self.search_query = None;
+        self.search_origin = None;
+        self.preview_path = None;
+        self.preview_offset = 0;
+        self.image_art_key = None;
+        self.video_seek = 0.0;
+        if self.vim.mode == Mode::Visual {
+            self.vim.mode = Mode::Normal;
+        }
+        self.vim.clear_pending();
+        self.refresh_preview();
+    }
+
+    fn stash_current_tab(&mut self) {
+        if self.active_tab < self.tabs.len() {
+            self.tabs[self.active_tab] = Some(TabStash {
+                panels: std::mem::take(&mut self.panels),
+                active: self.active,
+                selected: std::mem::take(&mut self.selected),
+            });
+        }
+    }
+
+    /// Open a new tab (Yazi `t t`) in the current directory.
+    fn new_tab(&mut self) {
+        if self.tabs.len() >= 9 {
+            self.error("maximum number of tabs is 9");
+            return;
+        }
+        let cwd = self.panel().cwd.clone();
+        let mut panel = Panel::new(cwd, self.show_hidden);
+        panel.sort = self.panel().sort;
+        panel.reverse = self.panel().reverse;
+        panel.case_sensitive = self.cfg.case_sensitive_sort;
+        panel.reload(self.show_hidden, None);
+        self.stash_current_tab();
+        self.panels = vec![panel];
+        self.active = 0;
+        self.selected = HashSet::new();
+        self.tabs.push(None);
+        self.tab_titles.push(String::new());
+        self.active_tab = self.tabs.len() - 1;
+        if self.vim.mode == Mode::Visual {
+            self.vim.mode = Mode::Normal;
+        }
+        self.after_tab_switch();
+        self.info(format!("tab {} of {}: {}", self.active_tab + 1, self.tabs.len(), self.panel().cwd.display()));
+    }
+
+    fn switch_tab(&mut self, idx: usize) {
+        if idx == self.active_tab || idx >= self.tabs.len() {
+            return;
+        }
+        self.stash_current_tab();
+        let Some(state) = self.tabs[idx].take() else {
+            // Restore the tab we just stashed if the target has no state.
+            if let Some(current) = self.tabs[self.active_tab].take() {
+                self.panels = current.panels;
+                self.active = current.active;
+                self.selected = current.selected;
+            }
+            return;
+        };
+        self.panels = state.panels;
+        self.active = state.active;
+        self.selected = state.selected;
+        self.active_tab = idx;
+        if self.vim.mode == Mode::Visual {
+            self.vim.mode = Mode::Normal;
+        }
+        self.after_tab_switch();
+        self.info(format!("tab {} of {}", idx + 1, self.tabs.len()));
+    }
+
+    fn close_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            self.request_quit(false);
+            return;
+        }
+        self.tabs.remove(self.active_tab);
+        if self.active_tab < self.tab_titles.len() {
+            self.tab_titles.remove(self.active_tab);
+        }
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        }
+        if let Some(state) = self.tabs[self.active_tab].take() {
+            self.panels = state.panels;
+            self.active = state.active;
+            self.selected = state.selected;
+        } else {
+            let cwd = self.panel().cwd.clone();
+            self.panels = vec![Panel::new(cwd, self.show_hidden)];
+            self.active = 0;
+            self.selected = HashSet::new();
+        }
+        if self.vim.mode == Mode::Visual {
+            self.vim.mode = Mode::Normal;
+        }
+        self.after_tab_switch();
+        self.info(format!("tab {} of {}", self.active_tab + 1, self.tabs.len()));
+    }
+
+    fn next_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let next = (self.active_tab + 1) % self.tabs.len();
+        self.switch_tab(next);
+    }
+
+    fn prev_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let prev = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+        self.switch_tab(prev);
+    }
+
+    fn swap_tab(&mut self, delta: i32) {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return;
+        }
+        let other = ((self.active_tab as i32 + delta).rem_euclid(len as i32)) as usize;
+        if other == self.active_tab {
+            return;
+        }
+        self.stash_current_tab();
+        self.tabs.swap(self.active_tab, other);
+        if self.tab_titles.len() == len {
+            self.tab_titles.swap(self.active_tab, other);
+        }
+        if let Some(state) = self.tabs[other].take() {
+            self.panels = state.panels;
+            self.active = state.active;
+            self.selected = state.selected;
+        }
+        self.active_tab = other;
+        self.after_tab_switch();
+        self.info(format!("tab swapped to position {}", other + 1));
+    }
+
+    fn seek_video(&mut self, delta: f64) {
+        let is_video = matches!(
+            &self.preview.kind,
+            PreviewKind::Image { video: true, .. }
+        );
+        if !is_video {
+            self.info("no video preview");
+            return;
+        }
+        self.video_seek = (self.video_seek + delta).max(0.0);
+        self.image_art_key = None;
+        self.info(format!("video preview at {}s", self.video_seek as u64));
+    }
+
+    fn play_video(&mut self) {
+        let Some(entry) = self.panel().current().cloned() else {
+            return;
+        };
+        let ext = entry
+            .path
+            .extension()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if !is_video_ext(&ext) {
+            self.info("not a video");
+            return;
+        }
+        if command_exists("mpv") {
+            match Command::new("mpv")
+                .arg(&entry.path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(_) => {
+                    self.info(format!("playing {}", entry.name));
+                    return;
+                }
+                Err(err) => {
+                    self.error(format!("mpv failed: {err}"));
+                    return;
+                }
+            }
+        }
+        self.open_external(&entry.path);
+    }
+
+    fn run_plugin(&mut self, spec: &str) {
+        let spec = spec.trim();
+        if spec.is_empty() {
+            let names = plugin::list_plugins();
+            if names.is_empty() {
+                self.info("no plugins found");
+            } else {
+                self.info(format!("plugins: {}", names.join(", ")));
+            }
+            return;
+        }
+        let mut parts = spec.split_whitespace();
+        let name = parts.next().unwrap_or("");
+        let args = parts.collect::<Vec<_>>().join(" ");
+        let ctx = plugin::PluginContext {
+            cwd: self.panel().cwd.clone(),
+            hovered: self
+                .panel()
+                .current()
+                .map(|entry| (entry.path.clone(), entry.is_dir)),
+            selected: self.selected.iter().cloned().collect(),
+        };
+        match plugin::run(name, &args, &ctx) {
+            Ok(commands) => {
+                for command in commands {
+                    self.apply_plugin_command(command);
+                }
+            }
+            Err(err) => self.error(format!("plugin: {err}")),
+        }
+    }
+
+    fn apply_plugin_command(&mut self, command: plugin::PluginCommand) {
+        use plugin::PluginCommand as Cmd;
+        match command {
+            Cmd::Notify { text, error } => {
+                if error {
+                    self.error(text);
+                } else {
+                    self.info(text);
+                }
+            }
+            Cmd::Cd(path) => {
+                if path.is_dir() {
+                    self.goto_path(path, None);
+                } else {
+                    self.error(format!("{} is not a directory", path.display()));
+                }
+            }
+            Cmd::Open(path) => self.open_external(&path),
+            Cmd::Reveal(path) => self.reveal_path(&path),
+            Cmd::Quit => self.request_quit(false),
+            Cmd::Refresh => {
+                self.reload_panel(None);
+                self.info("refreshed");
+            }
+            Cmd::TabNew => self.new_tab(),
+            Cmd::TabSwitch(i) => {
+                if i >= 0 {
+                    let idx = i as usize;
+                    if idx < self.tabs.len() {
+                        self.switch_tab(idx);
+                    }
+                }
+            }
+            Cmd::Shell(cmd) => self.run_shell(&cmd),
+            Cmd::Select(paths) => {
+                self.selected = paths.into_iter().filter(|p| p.exists()).collect();
+                self.info(format!("selected {} item(s)", self.selected.len()));
+            }
+            Cmd::ClearSelection => {
+                self.selected.clear();
+                self.info("selection cleared");
+            }
+        }
+    }
+
+    fn reveal_path(&mut self, path: &Path) {
+        if path.is_dir() {
+            self.goto_path(path.to_path_buf(), None);
+            return;
+        }
+        let parent = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.panel().cwd.clone());
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        self.goto_path(parent, Some(&name));
     }
 
     fn goto_checked(&mut self, path: PathBuf) {
@@ -2624,13 +3346,15 @@ impl App {
     }
 
     fn copy_targets(&self) -> Vec<PathBuf> {
-        if !self.panel().selected.is_empty() {
-            self.panel()
-                .entries
+        if !self.selected.is_empty() {
+            let mut paths: Vec<PathBuf> = self
+                .selected
                 .iter()
-                .filter(|e| self.panel().selected.contains(&e.path))
-                .map(|e| e.path.clone())
-                .collect()
+                .filter(|path| path.exists())
+                .cloned()
+                .collect();
+            paths.sort();
+            paths
         } else {
             self.panel().current().map(|e| e.path.clone()).into_iter().collect()
         }
@@ -2729,17 +3453,6 @@ impl App {
         self.copy_text(urls.join("\n"), "URL");
     }
 
-    fn delete_indices(&mut self, indices: &[usize]) {
-        let paths: Vec<PathBuf> = indices
-            .iter()
-            .filter_map(|&i| self.panel().entries.get(i).map(|e| e.path.clone()))
-            .collect();
-        if paths.is_empty() {
-            return;
-        }
-        self.request_delete(paths, true);
-    }
-
     fn toggle_pin(&mut self) {
         let cwd = self.panel().cwd.clone();
         let mut pins = config::load_pinned_dirs();
@@ -2755,6 +3468,29 @@ impl App {
         }
         config::save_pinned_dirs(&pins);
         self.rebuild_sidebar();
+    }
+
+    fn unpin_path(&mut self, path: &Path) {
+        let mut pins = config::load_pinned_dirs();
+        if let Some(pos) = pins.iter().position(|dir| dir.path == path) {
+            pins.remove(pos);
+            config::save_pinned_dirs(&pins);
+            self.rebuild_sidebar();
+            self.info(format!("unpinned {}", path.display()));
+        } else {
+            self.info(format!("{} is not pinned", path.display()));
+        }
+    }
+
+    fn unpin_sidebar_selected(&mut self) {
+        if let Some(path) = self.sidebar.selected_path().cloned() {
+            self.unpin_path(&path);
+        }
+    }
+
+    fn unpin_current(&mut self) {
+        let cwd = self.panel().cwd.clone();
+        self.unpin_path(&cwd);
     }
 
     fn rebuild_sidebar(&mut self) {
@@ -2929,7 +3665,7 @@ impl App {
 
     /// Quit unless background jobs are still running; in that case ask first.
     fn request_quit(&mut self, cd: bool) {
-        if self.jobs.is_empty() {
+        if !self.jobs.iter().any(|job| !job.finished) {
             self.finish_quit(cd);
         } else {
             self.quit_confirm = Some(cd);
@@ -2939,6 +3675,9 @@ impl App {
     fn finish_quit(&mut self, cd: bool) {
         if cd || self.cfg.cd_on_quit {
             self.write_last_dir();
+        } else {
+            // Plain `q` must not leave an old `cd` command for the shell wrapper.
+            let _ = std::fs::remove_file(config::last_dir_file());
         }
         self.should_quit = true;
     }
@@ -3236,10 +3975,37 @@ impl App {
                 self.info("refreshed");
             }
             "pin" => self.toggle_pin(),
+            "unpin" => self.unpin_current(),
+            "clip" | "clipboard" | "clear" | "clearclipboard" | "clear-clipboard" => {
+                self.clear_clipboard();
+            }
             "new" | "newpanel" => self.new_panel(),
             "close" | "closepanel" => self.close_panel(),
             "next" => self.next_panel(),
             "prev" => self.prev_panel(),
+            "tabnew" | "tabcreate" => self.new_tab(),
+            "tabclose" => self.close_tab(),
+            "tabnext" => self.next_tab(),
+            "tabprev" => self.prev_tab(),
+            "tabrename" | "tabname" => {
+                let name = rest.trim();
+                if name.is_empty() {
+                    self.error("usage: :tabrename <name>");
+                } else if self.active_tab < self.tab_titles.len() {
+                    self.tab_titles[self.active_tab] = name.to_string();
+                    self.info(format!("tab renamed to {name}"));
+                }
+            }
+            "plugin" | "plugins" => self.run_plugin(&rest),
+            "rg" | "grep" => {
+                if self.modal.is_none() {
+                    self.modal = Some(Modal::rg(
+                        self.panel().cwd.clone(),
+                        self.show_hidden,
+                        rest.trim().to_string(),
+                    ));
+                }
+            }
             "hidden" => {
                 self.show_hidden = !self.show_hidden;
                 self.reload_panel(None);
@@ -3260,7 +4026,7 @@ impl App {
                 }
             }
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+o/i history · v visual · y/d/p · x cut · a new · r rename · e edit · u undo (restore in trash) · ctrl+r redo · J/K scroll · f preview · o sort menu · I metadata · / search · : command · s fd · z zoxide · Z fzf · gh home · gc config · gd downloads · gp projects · gt trash · gT /tmp · gr / · cc copy · P pin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · ctrl+p processes · ctrl+d metadata · > SPF prompt · :!cmd shell · ? help");
+                self.info("hjkl move · gg/G · ctrl+d/u page · ctrl+o/i history · v visual · space select · enter/o open · y/x/p clipboard (y copies at once) · X clear clipboard · a new · r rename · e edit · u undo · ctrl+r redo · J/K scroll · f preview · o open · I/ctrl+m metadata · shift+O open with · / search · : command · s fd · z zoxide · Z fzf · gh home · gc config · gd downloads · gp pictures · gv videos · gt trash · gT /tmp · gr / · g<space> cd · m linemode · , sort · cc copy · P pin/unpin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · tt new tab · 1-9/[ ] tabs · {{}} swap tab · ctrl+c close tab · shift+left/right seek video · ! play video · :plugin lua · ctrl+s sidebar · ctrl+p processes · > SPF prompt · :!cmd shell · ? help");
             }
             _ => {
                 // Superfile's command line executes shell commands. Preserve our
@@ -3270,26 +4036,126 @@ impl App {
         }
     }
 
+    /// Editor used when Enter opens a text file: config `editor`, then
+    /// `$VISUAL`, then `$EDITOR`, then the first installed editor.
+    fn open_editor_command(&self) -> Option<Vec<String>> {
+        let mut editor = self.cfg.editor.trim().to_string();
+        if editor.is_empty() {
+            editor = std::env::var("VISUAL").unwrap_or_default();
+        }
+        if editor.trim().is_empty() {
+            editor = std::env::var("EDITOR").unwrap_or_default();
+        }
+        if editor.trim().is_empty() {
+            for name in ["nvim", "vim", "vi", "nano"] {
+                if command_exists(name) {
+                    editor = name.to_string();
+                    break;
+                }
+            }
+        }
+        let words: Vec<String> = editor.split_whitespace().map(str::to_string).collect();
+        (!words.is_empty()).then_some(words)
+    }
+
     fn open_external(&mut self, path: &Path) {
         let ext = path
             .extension()
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let program = self
+        let configured = self
             .cfg
             .open_with
             .get(&ext)
             .cloned()
-            .unwrap_or_else(|| "xdg-open".to_string());
-        let result = std::process::Command::new(&program)
+            .and_then(|cmd| crate::modal::command_parts(&cmd, path));
+        if let Some((program, args)) = configured {
+            if crate::modal::is_terminal_program(&program) {
+                let cwd = self.panel().cwd.clone();
+                self.pending_launch = Some(ExternalLaunch {
+                    program: program.clone(),
+                    args,
+                    cwd: Some(cwd),
+                    capture: false,
+                    fzf_select: false,
+                });
+                self.info(format!("opening {} with {program}", path.display()));
+            } else {
+                let result = std::process::Command::new(&program)
+                    .args(&args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                match result {
+                    Ok(_) => self.info(format!("opened {} with {program}", path.display())),
+                    Err(e) => {
+                        self.error(format!("cannot open {} with {program}: {e}", path.display()))
+                    }
+                }
+            }
+            return;
+        }
+
+        // Text files open in the editor inside the current terminal, like Yazi,
+        // instead of asking xdg-open to start a new terminal window.
+        if is_text_file(path) {
+            if let Some(mut words) = self.open_editor_command() {
+                let program = words.remove(0);
+                let mut args = words;
+                args.push(path.display().to_string());
+                let cwd = self.panel().cwd.clone();
+                self.pending_launch = Some(ExternalLaunch {
+                    program: program.clone(),
+                    args,
+                    cwd: Some(cwd),
+                    capture: false,
+                    fzf_select: false,
+                });
+                self.info(format!("opening {} with {program}", path.display()));
+                return;
+            }
+        }
+
+        let result = std::process::Command::new("xdg-open")
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
         match result {
-            Ok(_) => self.info(format!("opened {} with {program}", path.display())),
+            Ok(_) => self.info(format!("opened {} with xdg-open", path.display())),
             Err(e) => self.error(format!("cannot open {}: {e}", path.display())),
+        }
+    }
+
+    /// Open a target with a program chosen from the Shift+O menu.
+    fn launch_program(&mut self, target: &Path, choice: &crate::modal::ProgramChoice) {
+        let args = choice.args_for(target);
+        if choice.terminal {
+            self.pending_launch = Some(ExternalLaunch {
+                program: choice.program.clone(),
+                args,
+                cwd: Some(self.panel().cwd.clone()),
+                capture: false,
+                fzf_select: false,
+            });
+            self.info(format!("running {} with {}", target.display(), choice.name));
+        } else {
+            let result = Command::new(&choice.program)
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            match result {
+                Ok(_) => self.info(format!("opened {} with {}", target.display(), choice.name)),
+                Err(e) => self.error(format!(
+                    "cannot open {} with {}: {e}",
+                    target.display(),
+                    choice.name
+                )),
+            }
         }
     }
 
@@ -3417,6 +4283,7 @@ impl App {
         self.preview_path = Some(entry.path.clone());
         self.preview_offset = 0;
         self.image_art_key = None;
+        self.video_seek = 0.0;
         if entry.is_dir {
             let mut entries = fs::list_dir(&entry.path, self.show_hidden).unwrap_or_default();
             fs::sort_entries(
@@ -3436,18 +4303,64 @@ impl App {
             .extension()
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
+        let size = fs::human_size_with(entry.size, self.cfg.file_size_use_si);
         let image_exts = [
-            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "svg", "avif",
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tif", "svg", "avif",
+            "heic", "jxl",
         ];
         if image_exts.contains(&ext.as_str()) && self.cfg.show_image_preview {
             self.preview = Preview {
                 kind: PreviewKind::Image {
-                    info: format!(
-                        "{} image\n{}",
-                        ext.to_uppercase(),
-                        fs::human_size_with(entry.size, self.cfg.file_size_use_si)
-                    ),
+                    info: format!("{} image\n{}", ext.to_uppercase(), size),
                     art: Vec::new(),
+                    source: Some(entry.path.clone()),
+                    kitty: None,
+                    video: false,
+                    pdf: false,
+                },
+            };
+            return;
+        }
+
+        if ext == "pdf" {
+            if self.cfg.show_image_preview && kitty::supported() {
+                self.preview = Preview {
+                    kind: PreviewKind::Image {
+                        info: format!("PDF\n{}\n{}\nfirst page", size, entry.name),
+                        art: Vec::new(),
+                        source: Some(entry.path.clone()),
+                        kitty: None,
+                        video: false,
+                        pdf: true,
+                    },
+                };
+            } else {
+                self.preview = Preview {
+                    kind: PreviewKind::Text(pdf_text(&entry.path, self.palette)),
+                };
+            }
+            return;
+        }
+
+        if is_archive_file(&entry.path) {
+            if let Some(listing) = archive_listing(&entry.path, self.palette) {
+                self.preview = Preview {
+                    kind: PreviewKind::Text(listing),
+                };
+                return;
+            }
+        }
+
+        if is_video_ext(&ext) && self.cfg.show_image_preview {
+            let info = format!("{} video\n{}\n{}", ext.to_uppercase(), size, entry.name);
+            self.preview = Preview {
+                kind: PreviewKind::Image {
+                    info,
+                    art: Vec::new(),
+                    source: Some(entry.path.clone()),
+                    kitty: None,
+                    video: true,
+                    pdf: false,
                 },
             };
             return;
@@ -3671,19 +4584,43 @@ fn parse_ansi_line(input: &str) -> Line<'static> {
     let mut text = String::new();
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\u{1b}' && chars.peek() == Some(&'[') {
-            chars.next();
-            let mut seq = String::new();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
+        if c == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    let mut seq = String::new();
+                    let mut final_ch = None;
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            final_ch = Some(c);
+                            break;
+                        }
+                        seq.push(c);
+                    }
+                    if final_ch == Some('m') {
+                        if !text.is_empty() {
+                            spans.push(Span::styled(std::mem::take(&mut text), style));
+                        }
+                        apply_sgr(&seq, &mut style);
+                    }
                 }
-                seq.push(c);
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' {
+                            break;
+                        }
+                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
             }
-            if !text.is_empty() {
-                spans.push(Span::styled(std::mem::take(&mut text), style));
-            }
-            apply_sgr(&seq, &mut style);
         } else {
             text.push(c);
         }
@@ -3714,11 +4651,15 @@ fn apply_sgr(seq: &str, style: &mut Style) {
                 *style = style.fg(basic_color(code - 30));
             }
             39 => *style = style.fg(Color::Reset),
-            40..=47 | 49 => {}
+            40..=47 => {
+                *style = style.bg(basic_color(code - 40));
+            }
+            49 => *style = style.bg(Color::Reset),
             90..=97 => {
                 *style = style.fg(bright_color(code - 90));
             }
             38 | 48 => {
+                let is_bg = code == 48;
                 let color = match parts.get(i + 1).copied() {
                     Some("5") => {
                         let n = parts.get(i + 2).and_then(|p| p.parse::<u8>().ok());
@@ -3737,10 +4678,12 @@ fn apply_sgr(seq: &str, style: &mut Style) {
                     }
                     _ => None,
                 };
-                if code == 38 {
-                    if let Some(color) = color {
-                        *style = style.fg(color);
-                    }
+                if let Some(color) = color {
+                    *style = if is_bg {
+                        style.bg(color)
+                    } else {
+                        style.fg(color)
+                    };
                 }
             }
             _ => {}
@@ -3851,7 +4794,153 @@ fn archive_stem(name: &str) -> Option<&str> {
     None
 }
 
-fn chafa_art(path: &Path, width: usize, height: usize) -> Vec<String> {
+fn is_video_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "flv" | "wmv" | "m4v" | "mpg" | "mpeg" | "3gp"
+            | "ogv" | "ts" | "mts"
+    )
+}
+
+fn is_archive_file(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    const TAR_SUFFIXES: &[&str] = &[
+        ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst",
+        ".tzst", ".tar.lz4",
+    ];
+    if TAR_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)) {
+        return true;
+    }
+    matches!(
+        path.extension()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+            .as_str(),
+        "zip" | "7z" | "rar" | "gz" | "bz2" | "xz" | "zst" | "lz4" | "jar" | "apk" | "epub"
+            | "docx" | "xlsx" | "odt" | "deb" | "rpm" | "iso"
+    )
+}
+
+/// Run a file-listing command for an archive and return its lines.
+fn archive_listing(path: &Path, pal: Palette) -> Option<Vec<Line<'static>>> {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut cmd = if name.ends_with(".tar")
+        || name.ends_with(".tar.gz")
+        || name.ends_with(".tgz")
+        || name.ends_with(".tar.bz2")
+        || name.ends_with(".tbz2")
+        || name.ends_with(".tar.xz")
+        || name.ends_with(".txz")
+        || name.ends_with(".tar.zst")
+        || name.ends_with(".tzst")
+        || name.ends_with(".tar.lz4")
+    {
+        let mut c = Command::new("tar");
+        c.arg("-tf").arg(path);
+        c
+    } else {
+        match ext.as_str() {
+            "zip" | "jar" | "apk" | "epub" | "docx" | "xlsx" | "odt" => {
+                let mut c = Command::new("unzip");
+                c.arg("-l").arg(path);
+                c
+            }
+            "7z" => {
+                let mut c = Command::new("7z");
+                c.args(["l", "-ba"]).arg(path);
+                c
+            }
+            "rar" => {
+                let mut c = Command::new("unrar");
+                c.args(["lb"]).arg(path);
+                c
+            }
+            "gz" | "bz2" | "xz" | "zst" | "lz4" => {
+                let mut c = Command::new("tar");
+                c.args(["-tf"]).arg(path);
+                c
+            }
+            "deb" | "rpm" | "iso" => {
+                let mut c = Command::new("7z");
+                c.args(["l", "-ba"]).arg(path);
+                c
+            }
+            _ => return None,
+        }
+    };
+    let out = cmd
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() && out.stdout.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines: Vec<Line<'static>> = text
+        .lines()
+        .take(4000)
+        .map(|line| {
+            Line::from(Span::styled(
+                line.to_string(),
+                Style::default().fg(pal.panel_fg),
+            ))
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "(empty archive)".to_string(),
+            Style::default().fg(pal.footer_fg),
+        )));
+    }
+    Some(lines)
+}
+
+/// Text preview for a PDF, using pdftotext when available.
+fn pdf_text(path: &Path, pal: Palette) -> Vec<Line<'static>> {
+    let out = Command::new("pdftotext")
+        .args(["-layout", "-nopgbrk"])
+        .arg(path)
+        .arg("-")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Ok(out) = out {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            lines = text
+                .lines()
+                .take(4000)
+                .map(|line| {
+                    Line::from(Span::styled(
+                        line.to_string(),
+                        Style::default().fg(pal.panel_fg),
+                    ))
+                })
+                .collect();
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "PDF document (pdftotext not available or no text)".to_string(),
+            Style::default().fg(pal.footer_fg),
+        )));
+    }
+    lines
+}
+
+fn chafa_art(path: &Path, width: usize, height: usize) -> Vec<Line<'static>> {
     if width < 4 || height < 2 {
         return Vec::new();
     }
@@ -3860,8 +4949,10 @@ fn chafa_art(path: &Path, width: usize, height: usize) -> Vec<String> {
         .args([
             "-f",
             "symbols",
+            "--symbols",
+            "block",
             "-c",
-            "none",
+            "full",
             "-O",
             "0",
             "--polite",
@@ -3890,10 +4981,10 @@ fn chafa_art(path: &Path, width: usize, height: usize) -> Vec<String> {
     if !output.status.success() {
         return Vec::new();
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
         .take(height)
-        .map(|line| line.trim_end().to_string())
+        .map(|line| parse_ansi_line(line.trim_end()))
         .collect()
 }
 
@@ -3903,6 +4994,33 @@ fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     f.by_ref().take(limit).read_to_end(&mut buf).ok()?;
     Some(buf)
+}
+
+/// True when a file looks like text: not a known binary type, and the first
+/// bytes are UTF-8 without NUL.
+fn is_text_file(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    const NON_TEXT: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tif", "svg", "avif", "heic",
+        "jxl", "pdf", "ps", "eps", "zip", "7z", "rar", "gz", "bz2", "xz", "zst", "lz4", "tar",
+        "jar", "apk", "epub", "iso", "deb", "rpm", "mp3", "flac", "ogg", "wav", "m4a", "opus",
+        "aac", "wma", "ttf", "otf", "woff", "woff2", "so", "o", "a", "lib", "dll", "exe", "bin",
+        "class", "wasm", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+        "sqlite", "db",
+    ];
+    if NON_TEXT.contains(&ext.as_str()) || is_video_ext(&ext) || is_archive_file(path) {
+        return false;
+    }
+    if std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(true) {
+        return false;
+    }
+    match read_head(path, 8192) {
+        Some(bytes) => !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok(),
+        None => false,
+    }
 }
 
 /// Custom hotkeys are additive, but explicit Superfile-configured commands
@@ -4049,12 +5167,15 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
         (Action::PreviewScroll(d), Action::SelectExtend(_)) if *d != 0 && visual => true,
         // Superfile's default dotfile toggle uses '.'; honor it when configured.
         (Action::Repeat, Action::ToggleHidden) => true,
-        // A configured confirm key (e.g. space in vim-style hotkeys) should
-        // confirm instead of toggling selection.
-        (Action::ToggleSelect, Action::Enter) => true,
+        // Built-in keys win over legacy Superfile defaults that use the same key:
+        // space toggles selection (not confirm), o opens (not the sort menu),
+        // and ctrl+d/u page instead of focusing metadata.
+        (Action::ToggleSelect, Action::Enter) => false,
+        (Action::Open, Action::OpenSort) => false,
+        (Action::Move(Motion::PageUp | Motion::PageDown, _), Action::FocusMetadata) => false,
         // User-configured Superfile panel/focus/toggle/menu commands should beat
-        // colliding vim scroll/search bindings (e.g. ctrl+d metadata, ctrl+f footer,
-        // n new panel in vim-style superfile configs).
+        // colliding vim scroll/search bindings (e.g. ctrl+f footer, n new panel
+        // in vim-style superfile configs).
         (
             _,
             Action::FocusSidebar
@@ -4069,6 +5190,7 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
             | Action::NextPanel
             | Action::PrevPanel
             | Action::OpenSort
+            | Action::OpenWith
             | Action::SortReverse
             | Action::PinDir
             | Action::Compress
@@ -4088,6 +5210,7 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
             | Action::SearchStart
             | Action::Zoxide
             | Action::Fd
+            | Action::RgSearch
             | Action::Quit
             | Action::QuitCd
             | Action::Refresh
@@ -4095,7 +5218,13 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
             | Action::HistoryForward
             | Action::VisualStart
             | Action::ConfirmTyping
-            | Action::CancelTyping,
+            | Action::CancelTyping
+            | Action::TabNew
+            | Action::TabClose
+            | Action::TabNext
+            | Action::TabPrev
+            | Action::TabRename
+            | Action::PlayVideo,
         ) => true,
         _ => false,
     }
@@ -4144,9 +5273,15 @@ mod tests {
             &Action::ToggleHidden,
             false
         ));
-        assert!(hotkey_override(
+        assert!(!hotkey_override(
             &Action::ToggleSelect,
             &Action::Enter,
+            false
+        ));
+        assert!(!hotkey_override(&Action::Open, &Action::OpenSort, false));
+        assert!(!hotkey_override(
+            &Action::Move(Motion::PageDown, 1),
+            &Action::FocusMetadata,
             false
         ));
         assert!(hotkey_override(

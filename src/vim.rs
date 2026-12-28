@@ -19,8 +19,6 @@ pub enum Motion {
     Top,
     Middle,
     Bottom,
-    HalfUp,
-    HalfDown,
     PageUp,
     PageDown,
 }
@@ -43,9 +41,24 @@ impl Op {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MarkPending {
-    Set,
-    Jump,
+pub enum Linemode {
+    None,
+    Size,
+    Perms,
+    Time,
+    Owner,
+}
+
+impl Linemode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Linemode::None => "none",
+            Linemode::Size => "size",
+            Linemode::Perms => "permissions",
+            Linemode::Time => "modified time",
+            Linemode::Owner => "owner",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +74,7 @@ pub enum Action {
     Yank(u32, bool),
     Cut(u32, bool),
     Paste,
+    ClearClipboard,
     Repeat,
     Undo,
     Redo,
@@ -89,10 +103,14 @@ pub enum Action {
     GotoHome,
     GotoConfig,
     GotoDownloads,
-    GotoProjects,
+    GotoPictures,
+    GotoVideos,
     GotoTmp,
     GotoRoot,
     GotoTrash,
+    DirPicker,
+    Open,
+    SetLinemode(Linemode),
     FollowLink,
     CopyPath,
     CopyDirPath,
@@ -109,6 +127,12 @@ pub enum Action {
     Help,
     NewPanel,
     ClosePanel,
+    TabNew,
+    TabClose,
+    TabNext,
+    TabPrev,
+    TabSwap(i32),
+    TabRename,
     NextPanel,
     PrevPanel,
     ShellStart,
@@ -126,10 +150,10 @@ pub enum Action {
     FocusMetadata,
     OpenSort,
     OpenMeta,
+    OpenWith,
     QuitCd,
-    SetMark(char),
-    JumpMark(char),
     Fd,
+    RgSearch,
     Zoxide,
     Fzf,
     ToggleSelect,
@@ -138,6 +162,9 @@ pub enum Action {
     SortReverse,
     ToggleHidden,
     Refresh,
+    SeekVideo(i32),
+    PlayVideo,
+    Plugin(String),
     Quit,
     Nop,
 }
@@ -242,6 +269,14 @@ impl KeySig {
 /// Map a `hotkeys.toml` action name onto our vim-oriented action set.
 /// Unknown actions are ignored so new superfile options stay harmless.
 pub fn hotkey_action(name: &str) -> Option<Action> {
+    for prefix in ["plugin:", "plugin ", "run:"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return Some(Action::Plugin(rest.to_string()));
+            }
+        }
+    }
     Some(match name {
         "confirm" => Action::Enter,
         "cd_quit" => Action::QuitCd,
@@ -266,6 +301,7 @@ pub fn hotkey_action(name: &str) -> Option<Action> {
         "cut_items" => Action::Cut(1, false),
         "delete_items" => Action::Trash(1, false),
         "paste_items" => Action::Paste,
+        "clear_clipboard" | "clearclipboard" => Action::ClearClipboard,
         "permanently_delete_items" => Action::DeleteForever,
         "compress_file" => Action::Compress,
         "extract_file" => Action::Extract,
@@ -291,8 +327,87 @@ pub fn hotkey_action(name: &str) -> Option<Action> {
         "history_forward" => Action::HistoryForward,
         "confirm_typing" => Action::ConfirmTyping,
         "cancel_typing" => Action::CancelTyping,
+        "tab_create" | "tab_new" => Action::TabNew,
+        "tab_close" => Action::TabClose,
+        "tab_next" => Action::TabNext,
+        "tab_prev" => Action::TabPrev,
+        "tab_rename" => Action::TabRename,
+        "play_video" => Action::PlayVideo,
+        "seek_video_forward" => Action::SeekVideo(5),
+        "seek_video_backward" => Action::SeekVideo(-5),
+        "search_content" | "rg" => Action::RgSearch,
         _ => return None,
     })
+}
+
+fn prefix_menu(
+    prefix: char,
+) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
+    const G: &[(&str, &str)] = &[
+        ("g", "jump to the top / line"),
+        ("h", "home"),
+        ("c", "~/.config"),
+        ("d", "Downloads"),
+        ("p", "Pictures"),
+        ("v", "Videos"),
+        ("t", "Trash"),
+        ("T", "/tmp"),
+        ("r", "root /"),
+        ("f", "follow the hovered symlink"),
+        ("space", "jump to a subdirectory"),
+        ("o", "jump to a subdirectory"),
+        ("/", "fuzzy-filter the panel"),
+        (".", "toggle hidden files"),
+    ];
+    const C: &[(&str, &str)] = &[
+        ("c", "copy path"),
+        ("d", "copy directory path"),
+        ("f", "copy filename"),
+        ("n", "copy name without extension"),
+        ("w", "copy working directory"),
+        ("C", "copy file:// URL"),
+        ("D", "copy directory URL"),
+    ];
+    const T: &[(&str, &str)] = &[
+        ("t", "new tab in the current directory"),
+        ("x", "close tab"),
+        ("r", "rename tab"),
+        ("n", "new panel"),
+        ("w", "close panel"),
+        ("c", "close panel"),
+        ("]", "next panel"),
+        ("l", "next panel"),
+        ("[", "previous panel"),
+        ("h", "previous panel"),
+    ];
+    const SORT: &[(&str, &str)] = &[
+        ("a", "sort by name"),
+        ("A", "sort by name (reverse)"),
+        ("s", "sort by size"),
+        ("S", "sort by size (reverse)"),
+        ("m", "sort by modified time"),
+        ("M", "sort by modified time (reverse)"),
+        ("e", "sort by extension"),
+        ("E", "sort by extension (reverse)"),
+        ("n", "sort naturally"),
+        ("N", "sort naturally (reverse)"),
+        ("r", "reverse the sort"),
+    ];
+    const LINEMODE: &[(&str, &str)] = &[
+        ("s", "show size"),
+        ("p", "show permissions"),
+        ("m", "show modified time"),
+        ("o", "show owner"),
+        ("n", "show no linemode"),
+    ];
+    match prefix {
+        'g' => Some(("g", G)),
+        'c' => Some(("c", C)),
+        't' => Some(("t", T)),
+        ',' => Some((",", SORT)),
+        'm' => Some(("m", LINEMODE)),
+        _ => None,
+    }
 }
 
 pub struct Vim {
@@ -304,9 +419,6 @@ pub struct Vim {
     op: Option<Op>,
     g_pending: bool,
     prefix: Option<char>,
-    awaiting_register: bool,
-    mark: Option<MarkPending>,
-    pub register: Option<char>,
     command_history: Vec<String>,
     search_history: Vec<String>,
     history_index: Option<usize>,
@@ -329,9 +441,6 @@ impl Vim {
             op: None,
             g_pending: false,
             prefix: None,
-            awaiting_register: false,
-            mark: None,
-            register: None,
             command_history: Vec::new(),
             search_history: Vec::new(),
             history_index: None,
@@ -361,8 +470,6 @@ impl Vim {
             || self.op.is_some()
             || self.g_pending
             || self.prefix.is_some()
-            || self.awaiting_register
-            || self.mark.is_some()
     }
 
     pub fn is_input_mode(&self) -> bool {
@@ -390,10 +497,37 @@ impl Vim {
         if let Some(c) = self.prefix {
             s.push(c);
         }
-        if self.awaiting_register {
-            s.push('"');
-        }
         s
+    }
+
+    /// The which-key menu for the pending prefix/operator, if any.
+    pub fn which_key(&self) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
+        if let Some(prefix) = self.prefix {
+            return prefix_menu(prefix);
+        }
+        if self.g_pending {
+            return Some((
+                "g",
+                &[("g", "jump to the top / line")],
+            ));
+        }
+        if let Some(op) = self.op {
+            let title = match op {
+                Op::Delete => "d",
+                Op::Yank => "y",
+                Op::Cut => "x",
+            };
+            return Some((
+                title,
+                &[
+                    ("j", "extend down"),
+                    ("k", "extend up"),
+                    ("G", "to the bottom"),
+                    ("gg", "to the top"),
+                ],
+            ));
+        }
+        None
     }
 
     fn reset_pending(&mut self) {
@@ -401,8 +535,6 @@ impl Vim {
         self.op = None;
         self.g_pending = false;
         self.prefix = None;
-        self.awaiting_register = false;
-        self.mark = None;
     }
 
     pub fn clear_pending(&mut self) {
@@ -449,36 +581,11 @@ impl Vim {
             };
         }
 
-        if let Some(pending) = self.mark.take() {
-            if let KeyCode::Char(c) = key.code {
-                if c.is_ascii_lowercase() {
-                    return match pending {
-                        MarkPending::Set => Action::SetMark(c),
-                        MarkPending::Jump => Action::JumpMark(c),
-                    };
-                }
-            }
-            self.reset_pending();
-            return Action::Nop;
-        }
-
-        if self.awaiting_register {
-            self.awaiting_register = false;
-            if let KeyCode::Char(c) = key.code {
-                if c.is_ascii_lowercase() {
-                    self.register = Some(c);
-                } else if c == '"' {
-                    self.register = None;
-                }
-            }
-            return Action::Nop;
-        }
-
         if ctrl {
             let n = self.take_count(1);
             return match key.code {
-                KeyCode::Char('d') => Action::Move(Motion::HalfDown, n),
-                KeyCode::Char('u') => Action::Move(Motion::HalfUp, n),
+                KeyCode::Char('d') => Action::Move(Motion::PageDown, n),
+                KeyCode::Char('u') => Action::Move(Motion::PageUp, n),
                 KeyCode::Char('f') => Action::Move(Motion::PageDown, n),
                 KeyCode::Char('b') => Action::Move(Motion::PageUp, n),
                 KeyCode::Char('l') => Action::Refresh,
@@ -489,10 +596,13 @@ impl Vim {
                 KeyCode::Char('w') => Action::ClosePanel,
                 KeyCode::Char('j') => Action::Move(Motion::Down, 1),
                 KeyCode::Char('k') => Action::Move(Motion::Up, 1),
-                KeyCode::Char('c') => Action::Quit,
+                KeyCode::Char('c') => Action::TabClose,
+                KeyCode::Char('t') => Action::TabNew,
                 KeyCode::Char('a') => Action::Compress,
                 KeyCode::Char('e') => Action::Extract,
                 KeyCode::Char('p') => Action::FocusJobs,
+                KeyCode::Char('s') => Action::FocusSidebar,
+                KeyCode::Char('m') => Action::OpenMeta,
                 _ => Action::Nop,
             };
         }
@@ -578,6 +688,13 @@ impl Vim {
             return Action::SelectExtend(key.code == KeyCode::Down);
         }
 
+        if matches!(key.code, KeyCode::Left | KeyCode::Right)
+            && key.modifiers.contains(KeyModifiers::SHIFT)
+        {
+            self.count = None;
+            return Action::SeekVideo(if key.code == KeyCode::Right { 5 } else { -5 });
+        }
+
         let n = self.take_count(1);
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => Action::Move(Motion::Down, n),
@@ -652,16 +769,8 @@ impl Vim {
                 Action::Nop
             }
             KeyCode::Char('r') => Action::RenameStart,
-            KeyCode::Char('m') => {
-                self.mark = Some(MarkPending::Set);
-                Action::Nop
-            }
-            KeyCode::Char('\'') => {
-                self.mark = Some(MarkPending::Jump);
-                Action::Nop
-            }
-            KeyCode::Char('"') => {
-                self.awaiting_register = true;
+            KeyCode::Char('m') if self.mode == Mode::Normal => {
+                self.prefix = Some('m');
                 Action::Nop
             }
             KeyCode::Char('/') => {
@@ -679,9 +788,11 @@ impl Vim {
             KeyCode::Char('Z') => Action::Fzf,
             KeyCode::Char(' ') => Action::ToggleSelect,
             KeyCode::Char('A') => Action::ToggleSelectAll,
+            KeyCode::Char('X') => Action::ClearClipboard,
             KeyCode::Char('f') => Action::TogglePreview,
-            KeyCode::Char('o') => Action::OpenSort,
+            KeyCode::Char('o') => Action::Open,
             KeyCode::Char('I') => Action::OpenMeta,
+            KeyCode::Char('O') => Action::OpenWith,
             KeyCode::Char('R') => Action::SortReverse,
             KeyCode::Char('.') if self.mode == Mode::Normal => Action::Repeat,
             KeyCode::Char('D') => {
@@ -692,7 +803,7 @@ impl Vim {
             }
             KeyCode::Char('P') => Action::PinDir,
             KeyCode::Char('F') => Action::ToggleFooter,
-            KeyCode::Char('S') => Action::FocusSidebar,
+            KeyCode::Char('S') => Action::RgSearch,
             KeyCode::Char('J') => {
                 if self.mode == Mode::Visual {
                     Action::Move(Motion::Down, n)
@@ -712,16 +823,15 @@ impl Vim {
                 self.start_input(Mode::Shell, String::new());
                 Action::ShellStart
             }
+            KeyCode::Char('[') => Action::TabPrev,
+            KeyCode::Char(']') => Action::TabNext,
+            KeyCode::Char('{') => Action::TabSwap(-1),
+            KeyCode::Char('}') => Action::TabSwap(1),
+            KeyCode::Char('!') => Action::PlayVideo,
             KeyCode::Char('q') => Action::Quit,
             KeyCode::Char('Q') => Action::QuitCd,
             _ => Action::Nop,
         }
-    }
-
-    fn start_command_prefill(&mut self, prefill: &str) -> Action {
-        self.start_input(Mode::Command, prefill.to_string());
-        self.input_fresh = false;
-        Action::CommandStart
     }
 
     fn resolve_prefix(&mut self, prefix: char, key: KeyEvent) -> Action {
@@ -741,19 +851,31 @@ impl Vim {
                 'h' => Action::GotoHome,
                 'c' => Action::GotoConfig,
                 'd' => Action::GotoDownloads,
-                'p' => Action::GotoProjects,
+                'p' => Action::GotoPictures,
+                'v' => Action::GotoVideos,
                 't' => Action::GotoTrash,
                 'T' => Action::GotoTmp,
                 'r' => Action::GotoRoot,
                 'f' => Action::FollowLink,
-                'o' | ' ' => self.start_command_prefill("cd "),
+                'o' | ' ' => Action::DirPicker,
                 '/' => Action::FilterStart,
                 '.' => Action::ToggleHidden,
                 _ => Action::Nop,
             },
+            'm' => match c {
+                's' => Action::SetLinemode(Linemode::Size),
+                'p' => Action::SetLinemode(Linemode::Perms),
+                'm' => Action::SetLinemode(Linemode::Time),
+                'o' => Action::SetLinemode(Linemode::Owner),
+                'n' => Action::SetLinemode(Linemode::None),
+                _ => Action::Nop,
+            },
             't' => match c {
-                't' | 'n' => Action::NewPanel,
-                'w' | 'c' => Action::ClosePanel,
+                't' => Action::TabNew,
+                'n' => Action::NewPanel,
+                'w' => Action::ClosePanel,
+                'c' | 'x' => Action::TabClose,
+                'r' => Action::TabRename,
                 ']' | 'l' => Action::NextPanel,
                 '[' | 'h' => Action::PrevPanel,
                 _ => Action::Nop,
@@ -1058,7 +1180,11 @@ mod tests {
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('d')), Action::GotoDownloads);
         assert_eq!(vim.handle(key('g')), Action::Nop);
-        assert_eq!(vim.handle(key('p')), Action::GotoProjects);
+        assert_eq!(vim.handle(key('p')), Action::GotoPictures);
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key('v')), Action::GotoVideos);
+        assert_eq!(vim.handle(key('g')), Action::Nop);
+        assert_eq!(vim.handle(key(' ')), Action::DirPicker);
         assert_eq!(vim.handle(key('g')), Action::Nop);
         assert_eq!(vim.handle(key('t')), Action::GotoTrash);
         assert_eq!(vim.handle(key('g')), Action::Nop);
@@ -1080,9 +1206,19 @@ mod tests {
     fn tab_and_sort_prefixes() {
         let mut vim = Vim::new();
         assert_eq!(vim.handle(key('t')), Action::Nop);
-        assert_eq!(vim.handle(key('t')), Action::NewPanel);
+        assert_eq!(vim.handle(key('t')), Action::TabNew);
+        assert_eq!(vim.handle(key('t')), Action::Nop);
+        assert_eq!(vim.handle(key('n')), Action::NewPanel);
         assert_eq!(vim.handle(key('t')), Action::Nop);
         assert_eq!(vim.handle(key('w')), Action::ClosePanel);
+        assert_eq!(vim.handle(key('t')), Action::Nop);
+        assert_eq!(vim.handle(key('c')), Action::TabClose);
+        assert_eq!(vim.handle(key('t')), Action::Nop);
+        assert_eq!(vim.handle(key('x')), Action::TabClose);
+        assert_eq!(vim.handle(key('[')), Action::TabPrev);
+        assert_eq!(vim.handle(key(']')), Action::TabNext);
+        assert_eq!(vim.handle(key('{')), Action::TabSwap(-1));
+        assert_eq!(vim.handle(key('}')), Action::TabSwap(1));
 
         assert_eq!(vim.handle(key(',')), Action::Nop);
         assert_eq!(vim.handle(key('m')), Action::SortTime(false));
@@ -1128,6 +1264,55 @@ mod tests {
     fn select_all_key() {
         let mut vim = Vim::new();
         assert_eq!(vim.handle(key('A')), Action::ToggleSelectAll);
+    }
+
+    #[test]
+    fn shift_o_opens_with_menu() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('O')), Action::OpenWith);
+    }
+
+    #[test]
+    fn o_opens_and_m_is_linemode_prefix() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('o')), Action::Open);
+        assert_eq!(vim.handle(key('m')), Action::Nop);
+        assert_eq!(vim.which_key().map(|(title, _)| title), Some("m"));
+        assert_eq!(vim.handle(key('s')), Action::SetLinemode(Linemode::Size));
+        assert_eq!(vim.handle(key('m')), Action::Nop);
+        assert_eq!(vim.handle(key('n')), Action::SetLinemode(Linemode::None));
+    }
+
+    #[test]
+    fn ctrl_m_metadata_ctrl_s_sidebar_and_page_keys() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(ctrl('m')), Action::OpenMeta);
+        assert_eq!(vim.handle(ctrl('s')), Action::FocusSidebar);
+        assert_eq!(vim.handle(ctrl('d')), Action::Move(Motion::PageDown, 1));
+        assert_eq!(vim.handle(ctrl('u')), Action::Move(Motion::PageUp, 1));
+    }
+
+    #[test]
+    fn which_key_menus_exist_for_prefixes() {
+        for (prefix, next) in [
+            ('g', 'h'),
+            ('c', 'c'),
+            ('t', 't'),
+            (',', 'a'),
+            ('m', 's'),
+        ] {
+            let mut vim = Vim::new();
+            assert_eq!(vim.handle(key(prefix)), Action::Nop);
+            assert!(vim.which_key().is_some(), "missing which-key for {prefix}");
+            let _ = vim.handle(key(next));
+            assert!(vim.which_key().is_none());
+        }
+    }
+
+    #[test]
+    fn x_clears_clipboard() {
+        let mut vim = Vim::new();
+        assert_eq!(vim.handle(key('X')), Action::ClearClipboard);
     }
 
     #[test]

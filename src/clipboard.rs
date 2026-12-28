@@ -25,7 +25,46 @@ pub fn copy(text: &str) -> Result<(), String> {
     osc52(text)
 }
 
+/// Clear the system clipboard (Wayland/X11 helpers, then OSC 52).
+pub fn clear() -> Result<(), String> {
+    if Command::new("wl-copy")
+        .arg("--clear")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    if pipe_to("xclip", &["-selection", "clipboard"], "") {
+        return Ok(());
+    }
+    if Command::new("xsel")
+        .args(["--clipboard", "--clear"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    osc52("")
+}
+
 fn pipe_to(program: &str, args: &[&str], text: &str) -> bool {
+    if text.is_empty() {
+        let child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        return child
+            .map(|mut c| c.wait().map(|s| s.success()).unwrap_or(false))
+            .unwrap_or(false);
+    }
     let child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())

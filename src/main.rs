@@ -2,9 +2,12 @@ mod app;
 mod clipboard;
 mod config;
 mod fs;
+mod kitty;
 mod modal;
+mod plugin;
 mod ui;
 mod vim;
+mod yacache;
 
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, KeyboardEnhancementFlags,
@@ -32,7 +35,7 @@ fn print_paths() {
 }
 
 fn print_debug_info() {
-    println!("spf-rs {}", env!("CARGO_PKG_VERSION"));
+    println!("infiniteifle {}", env!("CARGO_PKG_VERSION"));
     println!();
     println!("System");
     println!("{:<14} {}", "OS:", std::env::consts::OS);
@@ -113,7 +116,7 @@ fn parse_cli() -> Cli {
         match name {
             "-h" | "--help" => {
                 println!(
-                    "spf-rs {} - terminal file manager\n\nUsage: spf-rs [OPTIONS] [PATH]...\n\n\
+                    "infiniteifle {} - terminal file manager\n\nUsage: infiniteifle [OPTIONS] [PATH]...\n\n\
                      Options:\n  -c, --config-file PATH    use another config file\n  \
                      -hf, --hotkey-file PATH   use another hotkeys.toml\n  \
                      -wco, --with-config-override KEY=VALUE\n                            \
@@ -131,7 +134,7 @@ fn parse_cli() -> Cli {
                 std::process::exit(0);
             }
             "-v" | "--version" => {
-                println!("spf-rs {}", env!("CARGO_PKG_VERSION"));
+                println!("infiniteifle {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "-c" | "--config-file" => {
@@ -180,7 +183,7 @@ fn parse_cli() -> Cli {
             "-fh" | "--fix-hotkeys" => out.fix_hotkeys = true,
             "-fch" | "--fix-config-file" => out.fix_config = true,
             _ if name.starts_with('-') => {
-                eprintln!("spf-rs: unknown option {name}\nTry --help.");
+                eprintln!("infiniteifle: unknown option {name}\nTry --help.");
                 std::process::exit(2);
             }
             _ => out.paths.push(std::path::PathBuf::from(arg)),
@@ -202,7 +205,7 @@ fn main() -> io::Result<()> {
     let loaded = match config::load() {
         Ok(loaded) => loaded,
         Err(err) => {
-            eprintln!("spf-rs: {err}");
+            eprintln!("infiniteifle: {err}");
             std::process::exit(1);
         }
     };
@@ -218,12 +221,14 @@ fn main() -> io::Result<()> {
     config::check_for_updates(&loaded.config);
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
+    kitty::detect_cell_aspect();
     let enhanced = enable_keyboard_enhancement();
     install_panic_hook(enhanced);
     let mut app = app::App::new(cli.paths, loaded);
     app.chooser_file = cli.chooser_file;
     app.print_last_dir = cli.print_last_dir;
     let result = run(&mut terminal, &mut app, enhanced);
+    app.hide_graphics();
     if enhanced {
         let _ = crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
@@ -267,6 +272,7 @@ fn install_panic_hook(enhanced: bool) {
 fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bool) -> io::Result<()> {
     loop {
         terminal.draw(|frame| ui::draw(frame, app))?;
+        app.sync_graphics();
         if event::poll(Duration::from_millis(60))? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
@@ -282,6 +288,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bo
             }
         }
         if let Some(launch) = app.pending_launch.take() {
+            app.hide_graphics();
             if launch.capture {
                 let mut command = Command::new(&launch.program);
                 command.args(&launch.args);

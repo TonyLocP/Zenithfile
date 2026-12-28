@@ -10,6 +10,46 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Resolve a well-known XDG user directory such as `XDG_DESKTOP_DIR` from
+/// `~/.config/user-dirs.dirs`, falling back to `$HOME/<fallback>`.
+pub fn user_dir(key: &str, fallback: &str) -> PathBuf {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    if let Ok(text) = std::fs::read_to_string(config_home.join("user-dirs.dirs")) {
+        if let Some(path) = parse_user_dir(&text, key) {
+            return path;
+        }
+    }
+    home_dir().join(fallback)
+}
+
+fn parse_user_dir(text: &str, key: &str) -> Option<PathBuf> {
+    let home = home_dir();
+    let home_text = home.to_string_lossy();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix(key) else {
+            continue;
+        };
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim();
+        let value = value.strip_prefix('"').unwrap_or(value);
+        let value = value.strip_suffix('"').unwrap_or(value);
+        if value.is_empty() {
+            continue;
+        }
+        let expanded = value.replace("$HOME", &home_text);
+        if expanded.is_empty() {
+            continue;
+        }
+        return Some(PathBuf::from(expanded));
+    }
+    None
+}
+
 pub fn xdg_data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -420,6 +460,8 @@ pub struct Theme {
     pub error: String,
     pub hint: String,
     pub cancel: String,
+    pub gradient_a: String,
+    pub gradient_b: String,
 }
 
 impl Default for Theme {
@@ -462,6 +504,8 @@ impl Default for Theme {
             error: "#ff6969".into(),
             hint: "#31784f".into(),
             cancel: "#838383".into(),
+            gradient_a: "#31784f".into(),
+            gradient_b: "#eb6f92".into(),
         }
     }
 }
@@ -474,6 +518,18 @@ impl Theme {
                 .map(|v| v.to_string())
                 .unwrap_or_else(|| fallback.to_string())
         };
+        let gradient = m
+            .get("gradient_color")
+            .map(|value| parse_list(value))
+            .unwrap_or_default();
+        let gradient_a = gradient
+            .first()
+            .cloned()
+            .unwrap_or_else(|| d.gradient_a.clone());
+        let gradient_b = gradient
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| d.gradient_b.clone());
         Self {
             full_screen_fg: s("full_screen_fg", &d.full_screen_fg),
             full_screen_bg: s("full_screen_bg", &d.full_screen_bg),
@@ -530,6 +586,8 @@ impl Theme {
             error: s("error", &d.error),
             hint: s("hint", &d.hint),
             cancel: s("cancel", &d.cancel),
+            gradient_a,
+            gradient_b,
         }
     }
 }
@@ -573,6 +631,8 @@ pub struct Palette {
     pub hint: Color,
     pub cancel: Color,
     pub dir_icon: Color,
+    pub gradient_start: Color,
+    pub gradient_end: Color,
 }
 
 pub fn parse_color(s: &str, fallback: Color) -> Color {
@@ -642,6 +702,8 @@ impl Palette {
             hint: c(&t.hint, Color::Rgb(49, 120, 79)),
             cancel: c(&t.cancel, Color::Rgb(131, 131, 131)),
             dir_icon,
+            gradient_start: c(&t.gradient_a, Color::Rgb(49, 120, 79)),
+            gradient_end: c(&t.gradient_b, Color::Rgb(235, 111, 146)),
         }
     }
 
@@ -733,10 +795,10 @@ pub fn hotkey_file_path() -> PathBuf {
 }
 
 pub fn debug_log_path() -> PathBuf {
-    data_dir().join("spf-rs.log")
+    data_dir().join("infiniteifle.log")
 }
 
-/// Append a line to `spf-rs.log` when `debug = true`, mirroring Superfile's
+/// Append a line to `infiniteifle.log` when `debug = true`, mirroring Superfile's
 /// log file without touching the Go binary's log.
 pub fn debug_log(cfg: &Config, message: &str) {
     if !cfg.debug {
@@ -1185,7 +1247,7 @@ pub fn load() -> Result<LoadedConfig, String> {
             .collect();
         if !missing.is_empty() {
             eprintln!(
-                "spf-rs: config.toml is missing {} field(s): {} (set ignore_missing_fields = true to silence)",
+                "infiniteifle: config.toml is missing {} field(s): {} (set ignore_missing_fields = true to silence)",
                 missing.len(),
                 missing.join(", ")
             );
@@ -1206,8 +1268,74 @@ pub fn load() -> Result<LoadedConfig, String> {
     Ok(LoadedConfig { config, theme })
 }
 
+/// Set the default program for an extension in `[open_with]` in the active
+/// config file, creating the section when it is missing.
+pub fn save_open_with(ext: &str, command: &str) -> Result<(), String> {
+    let ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if ext.is_empty() {
+        return Err("file has no extension".to_string());
+    }
+    let path = active_config_path();
+    let src = std::fs::read_to_string(&path).unwrap_or_default();
+    let next = upsert_open_with(&src, &ext, command);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, next).map_err(|e| e.to_string())
+}
+
+fn upsert_open_with(src: &str, ext: &str, command: &str) -> String {
+    let line = format!("{} = {}", ext, toml_string(command));
+    let lines: Vec<&str> = src.lines().collect();
+    let header = lines
+        .iter()
+        .position(|l| l.trim() == "[open_with]");
+    let Some(header) = header else {
+        let mut out = src.to_string();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("[open_with]\n");
+        out.push_str(&line);
+        out.push('\n');
+        return out;
+    };
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(header + 1)
+        .find(|(_, l)| l.trim_start().starts_with('['))
+        .map(|(i, _)| i)
+        .unwrap_or(lines.len());
+    let existing = (header + 1..end).find(|&i| {
+        lines[i]
+            .split_once('=')
+            .map(|(k, _)| k.trim().trim_matches('"').trim_matches('\'').eq_ignore_ascii_case(ext))
+            .unwrap_or(false)
+    });
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    match existing {
+        Some(i) => out[i] = line,
+        None => {
+            let mut insert_at = end;
+            while insert_at > header + 1 && out[insert_at - 1].trim().is_empty() {
+                insert_at -= 1;
+            }
+            out.insert(insert_at, line);
+        }
+    }
+    let mut text = out.join("\n");
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
 /// Superfile checks GitHub once a day when `auto_check_update` is enabled.
-/// `spf-rs` reports newer *Superfile* releases (the behavior it models), using
+/// `infiniteifle` reports newer *Superfile* releases (the behavior it models), using
 /// its own cache file so the installed Go Superfile's footprint is untouched.
 pub fn check_for_updates(config: &Config) {
     if !config.auto_check_update || std::env::var_os("SPF_NO_UPDATE_CHECK").is_some() {
@@ -1222,7 +1350,7 @@ pub fn check_for_updates(config: &Config) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let cache = data_dir().join("spf-rs-lastCheckVersion");
+    let cache = data_dir().join("infiniteifle-lastCheckVersion");
     if let Ok(previous) = std::fs::read_to_string(&cache) {
         if let Ok(previous) = previous.trim().parse::<u64>() {
             if now.saturating_sub(previous) < ONE_DAY {
@@ -1250,7 +1378,7 @@ pub fn check_for_updates(config: &Config) {
     };
     if semver_parts(&tag) > semver_parts(BASELINE) {
         println!("A new Superfile version {tag} is available.");
-        println!("spf-rs currently models Superfile {BASELINE}.");
+        println!("infiniteifle currently models Superfile {BASELINE}.");
         println!("See https://github.com/yorukot/superfile/releases/latest");
     }
 }
@@ -1329,7 +1457,7 @@ quoted = "a # b"
     #[test]
     fn fix_flags_append_missing_fields_before_tables() {
         let path = std::env::temp_dir().join(format!(
-            "spf-rs-fix-test-{}.toml",
+            "infiniteifle-fix-test-{}.toml",
             std::process::id()
         ));
         std::fs::write(
@@ -1380,6 +1508,21 @@ quoted = "a # b"
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn saves_open_with_default_and_keeps_other_keys() {
+        let src = "theme = \"rose-pine\"\n\n[open_with]\npng = \"feh %f\"\n\n[other]\nx = 1\n";
+        let updated = upsert_open_with(src, "jpg", "gimp %f");
+        assert!(updated.contains("theme = \"rose-pine\""));
+        assert!(updated.contains("png = \"feh %f\""));
+        assert!(updated.contains("jpg = \"gimp %f\""));
+        assert!(updated.find("jpg = ").unwrap() < updated.find("[other]").unwrap());
+        let replaced = upsert_open_with(&updated, "png", "nsxiv %f");
+        assert!(replaced.contains("png = \"nsxiv %f\""));
+        assert!(!replaced.contains("feh"));
+        let appended = upsert_open_with("theme = \"rose-pine\"\n", "mp4", "mpv");
+        assert!(appended.contains("[open_with]\nmp4 = \"mpv\""));
     }
 
     #[test]
