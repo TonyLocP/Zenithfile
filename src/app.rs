@@ -2141,6 +2141,7 @@ impl App {
             }
             Action::NewPanel => self.new_panel(),
             Action::ClosePanel => self.close_panel(),
+            Action::CloseWindow => self.close_window(),
             Action::TabNew => self.new_tab(),
             Action::TabClose => self.close_tab(),
             Action::TabNext => self.next_tab(),
@@ -2961,6 +2962,16 @@ impl App {
         self.active = self.panels.len() - 1;
         self.after_panel_switch();
         self.info(format!("panel {} of {}", self.active + 1, self.panels.len()));
+    }
+
+    /// Ctrl+C: close the current panel first (if there are extra panels),
+    /// then close the current tab, and quit once only one tab is left.
+    fn close_window(&mut self) {
+        if self.panels.len() > 1 {
+            self.close_panel();
+        } else {
+            self.close_tab();
+        }
     }
 
     fn close_panel(&mut self) {
@@ -4038,7 +4049,7 @@ impl App {
                 }
             }
             "help" => {
-                self.info("hjkl move · gg/G · ctrl+d/u page · ctrl+o/i history · v visual · space select · enter/o open · y/x/p clipboard (y copies at once) · X clear clipboard · a new · r rename · e edit · u undo · ctrl+r redo · J/K scroll · f preview · o open · I/ctrl+m metadata · shift+O open with · / search · : command · s fd · z zoxide · Z fzf · gh home · gc config · gd downloads · gp pictures · gv videos · gt trash · gT /tmp · gr / · g<space> cd · m linemode · , sort · cc copy · P pin/unpin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · tt new tab · 1-9/[ ] tabs · {{}} swap tab · ctrl+c close tab · shift+left/right seek video · ! play video · :plugin lua · ctrl+s sidebar · ctrl+p processes · > SPF prompt · :!cmd shell · ? help");
+                self.info("hjkl move · gg/G · ctrl+d/u page · ctrl+o/i history · v visual · space select · enter/o open · y/x/p clipboard (y copies at once) · X clear clipboard · a new · r rename · e edit · u undo · ctrl+r redo · J/K scroll · f preview · o open · I/ctrl+m metadata · shift+O open with · / search · : command · s fd · z zoxide · Z fzf · gh home · gc config · gd downloads · gp pictures · gv videos · gt trash · gT /tmp · gr / · g<space> cd · m linemode · , sort · cc copy · P pin/unpin · D delete · ctrl+a zip · ctrl+e unzip · ctrl+n/w panels · tt new tab · 1-9/[ ] tabs · {{}} swap tab · ctrl+c close panel/tab · shift+left/right seek video · ! play video · :plugin lua · ctrl+s sidebar · ctrl+p processes · > SPF prompt · :!cmd shell · ? help");
             }
             _ => {
                 // Superfile's command line executes shell commands. Preserve our
@@ -5233,6 +5244,7 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
             | Action::CancelTyping
             | Action::TabNew
             | Action::TabClose
+            | Action::CloseWindow
             | Action::TabNext
             | Action::TabPrev
             | Action::TabRename

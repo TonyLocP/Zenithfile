@@ -126,7 +126,8 @@ be open. Each tab keeps its own panels, directory, and selection.
 | `1` … `9` | switch to tab 1 … 9 (when more than one tab is open) |
 | `[`, `]` | previous / next tab |
 | `{`, `}` | swap the current tab with the previous / next tab |
-| `t c`, `ctrl+c` | close the current tab (quits when it is the last tab) |
+| `t c` | close the current tab (quits when it is the last tab) |
+| `ctrl+c` | close the current panel if there are extra panels, otherwise close the current tab; quits after the last tab |
 | `t r` | rename the tab: opens `:tabrename ` on the command line |
 
 Commands: `:tabnew`, `:tabclose`, `:tabnext`, `:tabprev`, `:tabrename <name>`.
@@ -237,7 +238,8 @@ lastdir state file.
 | `tt`, `ctrl+t` | new tab in the current directory |
 | `1`–`9`, `[` / `]` | switch tab by number (with 2+ tabs) / previous / next tab |
 | `{` / `}` | swap tab with the previous / next tab |
-| `t c`, `ctrl+c` | close the tab (quits when it is the last tab) |
+| `t c` | close the tab (quits when it is the last tab) |
+| `ctrl+c` | close the current panel, then the tab; quits after the last tab |
 | `t r` | rename the tab (`:tabrename <name>`) |
 | `:plugin [name] [args]` | run a Lua plugin, or list plugins |
 | `:` | command line: built-in commands (`:cd`, `:open`, `:split`, `:sort`, `:filter`, `:mkdir`, `:touch`, `:e`, `:hidden`, `:pwd`, `:help`, `:q`, `:!cmd`); any other input runs in the shell |
