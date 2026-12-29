@@ -5196,6 +5196,9 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
         (Action::ToggleSelect, Action::Enter) => false,
         (Action::Open, Action::OpenSort) => false,
         (Action::Move(Motion::PageUp | Motion::PageDown, _), Action::FocusMetadata) => false,
+        // Ctrl+C always closes a window; legacy Superfile hotkeys bind it to
+        // copy_items/cancel_typing, which must not turn it into a no-op.
+        (Action::CloseWindow, Action::CancelTyping | Action::Yank(..)) => false,
         // User-configured Superfile panel/focus/toggle/menu commands should beat
         // colliding vim scroll/search bindings (e.g. ctrl+f footer, n new panel
         // in vim-style superfile configs).

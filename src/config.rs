@@ -961,7 +961,7 @@ pub fn fix_hotkeys_file() {
         ("focus_on_sidebar", "['s', '']"),
         ("file_panel_item_create", "['ctrl+n', '']"),
         ("file_panel_item_rename", "['ctrl+r', '']"),
-        ("copy_items", "['ctrl+c', '']"),
+        ("copy_items", "['', '']"),
         ("cut_items", "['ctrl+x', '']"),
         ("delete_items", "['ctrl+d', 'delete', '']"),
         ("paste_items", "['ctrl+v', 'ctrl+w', '']"),
@@ -980,7 +980,7 @@ pub fn fix_hotkeys_file() {
         ("toggle_dot_file", "['.', '']"),
         ("toggle_footer", "['F', '']"),
         ("confirm_typing", "['enter', '']"),
-        ("cancel_typing", "['ctrl+c', 'esc']"),
+        ("cancel_typing", "['esc', '']"),
         ("parent_directory", "['h', 'left', 'backspace']"),
         ("search_bar", "['/', '']"),
         (
