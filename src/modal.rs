@@ -160,6 +160,8 @@ pub struct ProgramChoice {
     /// and other field codes; a missing file code appends the path.
     pub template: Vec<String>,
     pub terminal: bool,
+    /// Desktop entry file name, e.g. `org.kde.gwenview.desktop`.
+    pub desktop_id: Option<String>,
 }
 
 impl ProgramChoice {
@@ -259,6 +261,7 @@ pub fn command_parts(command: &str, target: &Path) -> Option<(String, Vec<String
         program: program.clone(),
         template: template.to_vec(),
         terminal: is_terminal_program(program),
+        desktop_id: None,
     };
     Some((program.clone(), choice.args_for(target)))
 }
@@ -467,6 +470,7 @@ fn parse_desktop_file(path: &Path) -> Option<ProgramChoice> {
         program,
         template,
         terminal,
+        desktop_id: path.file_name().map(|n| n.to_string_lossy().to_string()),
     })
 }
 
@@ -539,18 +543,37 @@ pub fn program_choices(open_with: &HashMap<String, String>) -> Vec<ProgramChoice
     }
     let mut configured: Vec<(String, Vec<String>)> = by_command.into_iter().collect();
     configured.sort_by(|a, b| a.1.cmp(&b.1));
+    let desktop = desktop_applications();
     for (cmd, mut exts) in configured {
         let words = split_exec(&cmd);
         let Some((program, template)) = words.split_first() else {
             continue;
         };
         exts.sort();
+        // Match a configured command to its desktop entry so setting it as the
+        // default can also update the system-wide MIME default.
+        let program_base = Path::new(program)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let desktop_id = desktop
+            .iter()
+            .find(|app| {
+                app.name.eq_ignore_ascii_case(program)
+                    || Path::new(&app.program)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_lowercase())
+                        .as_deref()
+                        == Some(program_base.as_str())
+            })
+            .and_then(|app| app.desktop_id.clone());
         out.push(ProgramChoice {
             name: program.clone(),
             detail: format!("open_with · .{}", exts.join(", .")),
             program: program.clone(),
             template: template.to_vec(),
             terminal: is_terminal_program(program),
+            desktop_id,
         });
     }
     out.push(ProgramChoice {
@@ -559,8 +582,9 @@ pub fn program_choices(open_with: &HashMap<String, String>) -> Vec<ProgramChoice
         program: "xdg-open".to_string(),
         template: Vec::new(),
         terminal: false,
+        desktop_id: None,
     });
-    for app in desktop_applications() {
+    for app in desktop {
         if !out
             .iter()
             .any(|existing| existing.name.eq_ignore_ascii_case(&app.name))
@@ -1502,6 +1526,7 @@ mod tests {
                     program: "app-a".to_string(),
                     template: Vec::new(),
                     terminal: false,
+                    desktop_id: None,
                 },
                 ProgramChoice {
                     name: "app-b".to_string(),
@@ -1509,6 +1534,7 @@ mod tests {
                     program: "app-b".to_string(),
                     template: Vec::new(),
                     terminal: false,
+                    desktop_id: None,
                 },
                 ProgramChoice {
                     name: "app-c".to_string(),
@@ -1516,6 +1542,7 @@ mod tests {
                     program: "app-c".to_string(),
                     template: Vec::new(),
                     terminal: false,
+                    desktop_id: None,
                 },
             ],
             query: String::new(),
@@ -1549,6 +1576,7 @@ mod tests {
             program: "viewer".to_string(),
             template: vec!["--title=%f".to_string(), "%U".to_string(), "%i".to_string()],
             terminal: false,
+            desktop_id: None,
         };
         let args = choice.args_for(Path::new("/tmp/a b.png"));
         assert_eq!(args, vec!["--title=/tmp/a b.png", "/tmp/a b.png", ""]);

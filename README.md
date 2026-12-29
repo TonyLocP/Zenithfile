@@ -251,7 +251,7 @@ lastdir state file.
 | `m s/p/m/o/n` | linemode: size, permissions, modified time, owner, none |
 | `Tab` | file info spotter like Yazi (`j`/`k` move, `h`/`l` previous/next file, `y` copy line, `cc` copy value, `Tab`/`Esc` close); includes inode, links, birth time and MIME type |
 | `I`, `ctrl+m` | metadata for the hovered file |
-| `shift+O` | open with a chosen program (from `[open_with]`, desktop apps, or `xdg-open`; type to filter, `ctrl+s` sets the default for that file extension) |
+| `shift+O` | open with a chosen program (from `[open_with]`, desktop apps, or `xdg-open`; type to filter, `ctrl+s` sets the default for that file extension in zenithfile and, for desktop apps, the system-wide default with `xdg-mime`) |
 | `ctrl+d` | focus the metadata footer (`j`/`k` scroll, `Esc` return); disabled when the footer is hidden |
 | `s`, `z`, `Z` | fd finder modal, zoxide modal, interactive fzf search fed by fd |
 | `ctrl+a`, `ctrl+e` | zip the selection, extract the focused archive |

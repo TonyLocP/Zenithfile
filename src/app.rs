@@ -1772,7 +1772,12 @@ impl App {
                     Ok(()) => {
                         self.cfg.open_with.insert(ext.clone(), command);
                         self.image_art_key = None;
-                        self.info(format!("default app for .{ext} is now {}", choice.name));
+                        let mut msg = format!("default app for .{ext} is now {}", choice.name);
+                        match set_system_default(&choice, &target) {
+                            Ok(()) => msg.push_str(" (system default)"),
+                            Err(err) => msg.push_str(&format!("; system default not changed: {err}")),
+                        }
+                        self.info(msg);
                     }
                     Err(err) => self.error(format!("cannot save default app: {err}")),
                 }
@@ -5254,6 +5259,34 @@ fn hotkey_override(action: &Action, custom: &Action, visual: bool) -> bool {
             | Action::PlayVideo,
         ) => true,
         _ => false,
+    }
+}
+
+/// Set the desktop-wide default app for the target's MIME type with xdg-mime.
+fn set_system_default(choice: &crate::modal::ProgramChoice, target: &Path) -> Result<(), String> {
+    let Some(desktop_id) = &choice.desktop_id else {
+        return Err("the chosen program is not a desktop application".to_string());
+    };
+    let out = Command::new("xdg-mime")
+        .args(["query", "filetype"])
+        .arg(target)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let mime = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || mime.is_empty() {
+        return Err("could not detect the file type".to_string());
+    }
+    let status = Command::new("xdg-mime")
+        .args(["default", desktop_id, &mime])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("xdg-mime default {desktop_id} {mime} failed"))
     }
 }
 
