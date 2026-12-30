@@ -1940,7 +1940,7 @@ fn compute_meta(app: &App) -> Vec<(String, String)> {
     }
     out.push(("Name".to_string(), entry.name.clone()));
     let size = if entry.is_dir {
-        "(focus)".to_string()
+        fs::human_size_with(fs::dir_size(path), app.cfg.file_size_use_si)
     } else {
         fs::human_size_with(entry.size, app.cfg.file_size_use_si)
     };
