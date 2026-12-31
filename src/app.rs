@@ -4,6 +4,7 @@ use crate::fs::{self, Entry, TrashItem};
 use crate::kitty;
 use crate::modal::Modal;
 use crate::plugin;
+use crate::sixel;
 use crate::vim::{self, Action, Mode, Motion, Vim};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -465,6 +466,7 @@ pub struct App {
     pub preview_open: bool,
     pub preview_image_rect: Option<Rect>,
     pub graphics: kitty::Graphics,
+    pub sixel: sixel::SixelGraphics,
     pub preview_offset: usize,
     pub preview_view_height: usize,
     pub preview_view_width: usize,
@@ -651,6 +653,7 @@ impl App {
             preview_path: None,
             preview_image_rect: None,
             graphics: kitty::Graphics::default(),
+            sixel: sixel::SixelGraphics::default(),
             preview_offset: 0,
             preview_view_height: 0,
             preview_view_width: 0,
@@ -813,10 +816,8 @@ impl App {
         }
     }
 
-    /// Push or remove the Kitty image for the current preview. Call after each
-    /// frame draw, because the draw pass records the preview rectangle.
-    pub fn sync_graphics(&mut self) {
-        let wanted = if self.preview_open
+    fn graphics_wanted(&self) -> Option<(&Path, Rect)> {
+        if self.preview_open
             && self.modal.is_none()
             && self.quit_confirm.is_none()
             && self.delete_confirm.is_none()
@@ -826,22 +827,58 @@ impl App {
                 kitty: Some(png), ..
             } = &self.preview.kind
             {
-                self.preview_image_rect.map(|rect| (png.clone(), rect))
-            } else {
-                None
+                return self.preview_image_rect.map(|rect| (png.as_path(), rect));
             }
-        } else {
-            None
+        }
+        None
+    }
+
+    /// Clear a painted sixel before ratatui draws the next frame when the image
+    /// is gone or changed, so new text is not overwritten by our erase.
+    pub fn begin_graphics(&mut self) {
+        if kitty::supported() || !sixel::supported() {
+            return;
+        }
+        let wanted = self.graphics_wanted().map(|(path, rect)| (path.to_path_buf(), rect));
+        let keep = match (self.sixel.drawn(), wanted) {
+            (Some((drawn_path, drawn_rect)), Some((path, rect))) => {
+                drawn_path == path.as_path() && drawn_rect == rect
+            }
+            _ => false,
         };
-        match wanted {
-            Some((png, rect)) => self.graphics.sync(Some((&png, rect))),
-            None => self.graphics.sync(None),
+        if !keep {
+            self.sixel.clear();
+        }
+    }
+
+    /// Push or remove the terminal image for the current preview. Call after
+    /// each frame draw, because the draw pass records the preview rectangle.
+    pub fn sync_graphics(&mut self) {
+        if kitty::supported() {
+            let wanted = self
+                .graphics_wanted()
+                .map(|(png, rect)| (png.to_path_buf(), rect));
+            match wanted {
+                Some((png, rect)) => self.graphics.sync(Some((&png, rect))),
+                None => self.graphics.sync(None),
+            }
+            return;
+        }
+        if sixel::supported() {
+            let wanted = self
+                .graphics_wanted()
+                .map(|(png, rect)| (png.to_path_buf(), rect));
+            match wanted {
+                Some((png, rect)) => self.sixel.sync(Some((&png, rect))),
+                None => self.sixel.sync(None),
+            }
         }
     }
 
     /// Remove the terminal image before leaving the TUI or running a program.
     pub fn hide_graphics(&mut self) {
         self.graphics.hide();
+        self.sixel.clear();
         self.preview_image_rect = None;
     }
 
@@ -1121,7 +1158,7 @@ impl App {
         if self.image_art_key.as_ref() == Some(&key) {
             return;
         }
-        if kitty::supported() {
+        if kitty::supported() || sixel::supported() {
             self.image_art_key = Some(key.clone());
             if let PreviewKind::Image { art, kitty, .. } = &mut self.preview.kind {
                 *art = Vec::new();
@@ -4351,7 +4388,7 @@ impl App {
         }
 
         if ext == "pdf" {
-            if self.cfg.show_image_preview && kitty::supported() {
+            if self.cfg.show_image_preview && (kitty::supported() || sixel::supported()) {
                 self.preview = Preview {
                     kind: PreviewKind::Image {
                         info: format!("PDF\n{}\n{}\nfirst page", size, entry.name),

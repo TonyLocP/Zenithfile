@@ -13,8 +13,9 @@ your editor on top of the file manager in the same terminal.
 - Vim motions, counts, visual mode, operators, search and a `:` command line
 - Background copy/move with a gradient progress bar from the theme's `gradient_color`; `u` still undoes a finished paste
 - `z` zoxide navigation, `s` fd file finder modal (Ctrl+J/K or Ctrl+N/P move the selection), and `Z` interactive fzf search fed by fd
-- Image previews use the Kitty graphics protocol in Ghostty/Kitty/WezTerm
-  (inside tmux, set `allow-passthrough on`), with full-resolution images,
+- Image previews use the Kitty graphics protocol in Ghostty/Kitty/WezTerm,
+  and Sixel in foot and other sixel terminals (inside tmux, set
+  `allow-passthrough on`), with full-resolution images,
   video thumbnails via `ffmpeg`, and first-page PDF previews via `pdftoppm`;
   previews share Yazi's cache (`$TMPDIR/yazi-$UID`), and chafa or
   `pdftotext` is the fallback
@@ -91,7 +92,8 @@ focus, command line, SPF prompt and search. Use Superfile's key spelling
 
 Images and video thumbnails are decoded in a background worker and shown with
 the Kitty graphics protocol when the terminal supports it (Ghostty, Kitty,
-WezTerm, foot). Previews are capped to Yazi's `[preview]` limits and stored in
+WezTerm), or with Sixel in foot and other sixel terminals (detected from
+`TERM` or the terminal's DA1 reply). Previews are capped to Yazi's `[preview]` limits and stored in
 Yazi's shared cache (`$TMPDIR/yazi-$UID`, or Yazi's configured
 `preview.cache_dir`) using Yazi's cache key, so both programs reuse the same
 entries. Video frames are extracted with `ffmpeg` at up to 1920x1080 and cached
@@ -105,8 +107,8 @@ restart tmux:
 set -g allow-passthrough on
 ```
 
-Without Kitty support, or inside tmux with passthrough off, previews fall back
-to coloured chafa block art.
+Without Kitty or Sixel support, or inside tmux with passthrough off, previews
+fall back to coloured chafa block art.
 
 ### Video seeking and playback
 

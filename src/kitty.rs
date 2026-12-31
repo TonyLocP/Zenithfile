@@ -37,7 +37,7 @@ fn tmux_env_active(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| !value.is_empty())
 }
 
-fn tmux_passthrough_enabled() -> bool {
+pub(crate) fn tmux_passthrough_enabled() -> bool {
     // Check the effective value first, so a pane-level
     // `set -p allow-passthrough on` also counts.
     let value = Command::new("tmux")
@@ -60,9 +60,20 @@ fn tmux_passthrough_enabled() -> bool {
     matches!(value.as_deref(), Some("on" | "all"))
 }
 
+pub(crate) fn tmux_client_term() -> String {
+    Command::new("tmux")
+        .args(["display-message", "-p", "#{client_termname}"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
 fn looks_like_kitty_terminal(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    ["ghostty", "kitty", "wezterm", "foot", "rio", "contour"]
+    // foot uses Sixel, not the Kitty graphics protocol.
+    ["ghostty", "kitty", "wezterm", "rio", "contour"]
         .iter()
         .any(|needle| lower.contains(needle))
 }
@@ -76,13 +87,7 @@ pub fn supported() -> bool {
             if !tmux_passthrough_enabled() {
                 return false;
             }
-            let client = Command::new("tmux")
-                .args(["display-message", "-p", "#{client_termname}"])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-                .unwrap_or_default();
+            let client = tmux_client_term();
             return looks_like_kitty_terminal(&client);
         }
         // Kitty-family env vars are set by the terminal itself, even when TERM
@@ -99,7 +104,7 @@ pub fn supported() -> bool {
         }
         let term = std::env::var("TERM").unwrap_or_default();
         let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-        looks_like_kitty_terminal(&format!("{term} {program}")) || CELL_REPORTED.load(Ordering::Relaxed)
+        looks_like_kitty_terminal(&format!("{term} {program}"))
     })
 }
 
@@ -112,6 +117,7 @@ static CELL_ASPECT_BITS: AtomicU32 = AtomicU32::new(0);
 static CELL_W: AtomicU32 = AtomicU32::new(0);
 static CELL_H: AtomicU32 = AtomicU32::new(0);
 static CELL_REPORTED: AtomicBool = AtomicBool::new(false);
+static SIXEL_REPORTED: AtomicBool = AtomicBool::new(false);
 
 /// Cell size in pixels, used to size preview images for crisp rendering.
 /// Falls back to a typical 10x20 cell when the terminal did not answer.
@@ -144,14 +150,19 @@ fn set_cell_aspect(aspect: f32) {
 
 /// Ask the terminal for its cell pixel size with `CSI 16 t` so placements can
 /// keep the image's aspect ratio. Safe to call once after raw mode is on.
+/// Ask the terminal for its cell pixel size (`CSI 16 t`) and device attributes
+/// (`CSI c`) so placements keep the image's aspect ratio and Sixel support is
+/// detected. Safe to call once after raw mode is on.
 pub fn detect_cell_aspect() {
     let mut out = io::stdout();
-    if out.write_all(b"\x1b[16t").is_err() || out.flush().is_err() {
+    if out.write_all(b"\x1b[16t\x1b[c").is_err() || out.flush().is_err() {
         return;
     }
     let deadline = Instant::now() + Duration::from_millis(150);
     let mut buf = Vec::new();
-    while Instant::now() < deadline {
+    let mut got_cells = false;
+    let mut got_da1 = false;
+    while Instant::now() < deadline && !(got_cells && got_da1) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let mut pfd = libc::pollfd {
             fd: 0,
@@ -168,14 +179,38 @@ pub fn detect_cell_aspect() {
             break;
         }
         buf.extend_from_slice(&chunk[..n as usize]);
-        if let Some((width, height)) = parse_cell_size(&buf) {
-            CELL_W.store(width.round() as u32, Ordering::Relaxed);
-            CELL_H.store(height.round() as u32, Ordering::Relaxed);
-            set_cell_aspect(width / height);
-            CELL_REPORTED.store(true, Ordering::Relaxed);
-            return;
+        if !got_cells {
+            if let Some((width, height)) = parse_cell_size(&buf) {
+                CELL_W.store(width.round() as u32, Ordering::Relaxed);
+                CELL_H.store(height.round() as u32, Ordering::Relaxed);
+                set_cell_aspect(width / height);
+                CELL_REPORTED.store(true, Ordering::Relaxed);
+                got_cells = true;
+            }
+        }
+        if !got_da1 {
+            if let Some(is_sixel) = parse_da1_sixel(&buf) {
+                got_da1 = true;
+                if is_sixel {
+                    SIXEL_REPORTED.store(true, Ordering::Relaxed);
+                }
+            }
         }
     }
+}
+
+/// True when the terminal's DA1 reply (`ESC [ ? ... c`) listed attribute 4.
+pub fn sixel_reported() -> bool {
+    SIXEL_REPORTED.load(Ordering::Relaxed)
+}
+
+/// Parse `CSI ? ... c` and return whether it lists attribute 4 (Sixel).
+pub fn parse_da1_sixel(bytes: &[u8]) -> Option<bool> {
+    let start = bytes.windows(3).position(|w| w == b"\x1b[?")?;
+    let rest = &bytes[start + 3..];
+    let end = rest.iter().position(|&b| b == b'c')?;
+    let body = std::str::from_utf8(&rest[..end]).ok()?;
+    Some(body.split(';').any(|part| part.trim() == "4"))
 }
 
 /// Parse `CSI 6 ; height ; width t` into cell width and height pixels.
@@ -261,7 +296,7 @@ impl Drop for Graphics {
     }
 }
 
-fn wrap(seq: &str) -> Vec<u8> {
+pub(crate) fn wrap(seq: &str) -> Vec<u8> {
     if !in_tmux() {
         return seq.as_bytes().to_vec();
     }
@@ -395,6 +430,13 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"hello world"), "aGVsbG8gd29ybGQ=");
+    }
+
+    #[test]
+    fn parses_da1_sixel_attribute() {
+        assert_eq!(super::parse_da1_sixel(b"\x1b[?62;22c"), Some(false));
+        assert_eq!(super::parse_da1_sixel(b"\x1b[?62;4;22c"), Some(true));
+        assert_eq!(super::parse_da1_sixel(b"\x1b[6;32;16t"), None);
     }
 
     #[test]

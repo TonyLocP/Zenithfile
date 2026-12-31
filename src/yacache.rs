@@ -340,7 +340,43 @@ fn write_entry(target: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
+    if target.parent() == Some(fitted_dir().as_path()) {
+        prune_fitted(fitted_dir().as_path(), MAX_FITTED_FILES);
+    }
     Ok(())
+}
+
+/// Folder for the PNGs fitted to the preview cell size.
+fn fitted_dir() -> PathBuf {
+    env::temp_dir().join("zenithfile-kitty")
+}
+
+const MAX_FITTED_FILES: usize = 512;
+
+/// Best-effort eviction so the fitted preview cache cannot grow without
+/// bound: delete the oldest files when there are more than `max`.
+fn prune_fitted(dir: &Path, max: usize) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, SystemTime)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) == Some("tmp") {
+                return None;
+            }
+            Some((p, e.metadata().ok()?.modified().ok()?))
+        })
+        .collect();
+    if files.len() <= max {
+        return;
+    }
+    files.sort_by_key(|(_, t)| *t);
+    let excess = files.len() - max;
+    for (p, _) in files.into_iter().take(excess) {
+        let _ = fs::remove_file(p);
+    }
 }
 
 /// Extract one frame from a video at `seek` seconds, scaled to fit the box.
@@ -403,7 +439,7 @@ pub fn prepare_png(
     let target = target(source)?;
     let max_w = max_w.max(16);
     let max_h = max_h.max(16);
-    let dir = env::temp_dir().join("zenithfile-kitty");
+    let dir = fitted_dir();
     fs::create_dir_all(&dir).ok()?;
     // Key the fitted PNG by the source signature, media kind, seek position and
     // box size, so a repeated view returns immediately without decoding.
@@ -679,6 +715,28 @@ mod tests {
         }
         out.extend_from_slice(&((b << 16) | a).to_be_bytes());
         out
+    }
+
+    #[test]
+    fn prunes_oldest_fitted_files() {
+        let dir = env::temp_dir().join(format!("zenithfile-prune-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..6 {
+            let p = dir.join(format!("{i}.png"));
+            fs::write(&p, b"x").unwrap();
+            // Give each file a distinct mtime: 0 is the oldest, 5 the newest.
+            let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i);
+            let ft = fs::FileTimes::new().set_modified(t);
+            fs::OpenOptions::new().write(true).open(&p).unwrap().set_times(ft).unwrap();
+        }
+        prune_fitted(&dir, 4);
+        assert!(dir.join("0.png").exists() == false);
+        assert!(dir.join("1.png").exists() == false);
+        for i in 2..6 {
+            assert!(dir.join(format!("{i}.png")).exists());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod fs;
 mod kitty;
 mod modal;
 mod plugin;
+mod sixel;
 mod ui;
 mod vim;
 mod yacache;
@@ -278,6 +279,7 @@ fn install_panic_hook(enhanced: bool) {
 
 fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App, enhanced: bool) -> io::Result<()> {
     loop {
+        app.begin_graphics();
         terminal.draw(|frame| ui::draw(frame, app))?;
         app.sync_graphics();
         if event::poll(Duration::from_millis(60))? {
