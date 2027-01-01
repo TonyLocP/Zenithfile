@@ -6,7 +6,7 @@
 //! tmux setup cannot carry the protocol the caller falls back to chafa art.
 
 use ratatui::layout::Rect;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -37,16 +37,37 @@ fn tmux_env_active(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| !value.is_empty())
 }
 
-pub(crate) fn tmux_passthrough_enabled() -> bool {
-    // Check the effective value first, so a pane-level
-    // `set -p allow-passthrough on` also counts.
-    let value = Command::new("tmux")
-        .args(["display-message", "-p", "#{allow-passthrough}"])
+fn tmux_target_args() -> Vec<String> {
+    if let Ok(pane) = std::env::var("TMUX_PANE") {
+        if !pane.is_empty() {
+            return vec!["-t".into(), pane];
+        }
+    }
+    Vec::new()
+}
+
+fn tmux_display(format: &str) -> Option<String> {
+    let mut cmd = Command::new("tmux");
+    cmd.args(["display-message", "-p"]);
+    cmd.args(tmux_target_args());
+    cmd.arg(format);
+    let out = cmd
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase())
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+pub(crate) fn tmux_passthrough_enabled() -> bool {
+    // Check the effective value first, so a pane-level
+    // `set -p allow-passthrough on` also counts.
+    let value = tmux_display("#{allow-passthrough}")
+        .map(|value| value.to_ascii_lowercase())
         .filter(|value| !value.is_empty())
         .or_else(|| {
             Command::new("tmux")
@@ -61,13 +82,123 @@ pub(crate) fn tmux_passthrough_enabled() -> bool {
 }
 
 pub(crate) fn tmux_client_term() -> String {
-    Command::new("tmux")
-        .args(["display-message", "-p", "#{client_termname}"])
+    tmux_display("#{client_termname}").unwrap_or_default()
+}
+
+/// Cell size of the attached tmux client. tmux does not answer `CSI 16 t`,
+/// so ask tmux instead of falling back to a too-large generic cell size.
+pub(crate) fn tmux_client_cell_size() -> Option<(f32, f32)> {
+    let text = tmux_display("#{client_cell_width}x#{client_cell_height}")?;
+    let (w, h) = text.split_once('x')?;
+    let w: f32 = w.trim().parse().ok()?;
+    let h: f32 = h.trim().parse().ok()?;
+    (w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+/// True when tmux itself draws Sixel (tmux 3.8 built with Sixel) and the
+/// attached client advertised Sixel. Plain Sixel then goes to tmux directly.
+pub(crate) fn tmux_native_sixel() -> bool {
+    static NATIVE: OnceLock<bool> = OnceLock::new();
+    *NATIVE.get_or_init(|| {
+        if !tmux_mode().in_tmux {
+            return false;
+        }
+        let support = tmux_display("#{sixel_support}").unwrap_or_default();
+        let features = tmux_display("#{client_termfeatures}").unwrap_or_default();
+        support.trim() == "1"
+            && features
+                .split(',')
+                .any(|feature| feature.trim() == "sixel")
+    })
+}
+
+/// Enable pane passthrough only for a Kitty-family tmux client and only when
+/// it is effectively off. Returns a guard that restores the earlier pane
+/// option when dropped.
+pub(crate) struct TmuxPassthrough {
+    original: Option<String>,
+    restored: bool,
+}
+
+impl TmuxPassthrough {
+    pub(crate) fn restore(mut self) {
+        self.restore_inner();
+    }
+
+    fn restore_inner(&mut self) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        let mut cmd = Command::new("tmux");
+        match &self.original {
+            None => {
+                cmd.args(["set", "-pu"]);
+                cmd.args(tmux_target_args());
+                cmd.arg("allow-passthrough");
+            }
+            Some(value) => {
+                cmd.args(["set", "-p"]);
+                cmd.args(tmux_target_args());
+                cmd.args(["allow-passthrough", value]);
+            }
+        }
+        let _ = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+impl Drop for TmuxPassthrough {
+    fn drop(&mut self) {
+        self.restore_inner();
+    }
+}
+
+pub(crate) fn prepare_tmux_passthrough() -> Option<TmuxPassthrough> {
+    if !tmux_mode().in_tmux {
+        return None;
+    }
+    if !looks_like_kitty_terminal(&tmux_client_term()) {
+        return None;
+    }
+    if tmux_passthrough_enabled() {
+        return None;
+    }
+    let mut show = Command::new("tmux");
+    show.args(["show-options", "-p", "-v"]);
+    show.args(tmux_target_args());
+    show.arg("allow-passthrough");
+    let output = show
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default()
+        .ok()?;
+    let original = if output.status.success() {
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (!value.is_empty()).then_some(value)
+    } else {
+        None
+    };
+    let mut set = Command::new("tmux");
+    set.args(["set", "-p"]);
+    set.args(tmux_target_args());
+    set.args(["allow-passthrough", "on"]);
+    if !set
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return None;
+    }
+    Some(TmuxPassthrough {
+        original,
+        restored: false,
+    })
 }
 
 fn looks_like_kitty_terminal(name: &str) -> bool {
@@ -127,9 +258,7 @@ pub fn cell_pixels() -> (u32, u32) {
     if w > 0 && h > 0 {
         (w, h)
     } else {
-        // Generous fallback so the PNG is not undersampled on HiDPI screens
-        // when the terminal does not answer the cell-size query.
-        (16, 32)
+        (10, 20)
     }
 }
 
@@ -154,6 +283,18 @@ fn set_cell_aspect(aspect: f32) {
 /// (`CSI c`) so placements keep the image's aspect ratio and Sixel support is
 /// detected. Safe to call once after raw mode is on.
 pub fn detect_cell_aspect() {
+    // tmux does not answer the cell-size query and its DA1 reply reflects how
+    // tmux itself was built, not the outer terminal. Ask tmux for the attached
+    // client's cell size and skip the terminal queries inside tmux.
+    if tmux_mode().in_tmux {
+        if let Some((width, height)) = tmux_client_cell_size() {
+            CELL_W.store(width.round() as u32, Ordering::Relaxed);
+            CELL_H.store(height.round() as u32, Ordering::Relaxed);
+            set_cell_aspect(width / height);
+            CELL_REPORTED.store(true, Ordering::Relaxed);
+        }
+        return;
+    }
     let mut out = io::stdout();
     if out.write_all(b"\x1b[16t\x1b[c").is_err() || out.flush().is_err() {
         return;
@@ -260,11 +401,23 @@ impl Graphics {
         }
         if self.shown.as_deref() != Some(path) {
             self.hide();
-            let Ok(bytes) = std::fs::read(path) else {
+            // Only the PNG header is needed for placement; the pixel data
+            // stays on disk when the terminal can read a local file.
+            let Ok(mut file) = std::fs::File::open(path) else {
                 return;
             };
-            self.dims = png_dims(&bytes);
-            transmit(&bytes);
+            let mut header = [0u8; 24];
+            if !matches!(file.read(&mut header), Ok(24)) {
+                return;
+            }
+            self.dims = png_dims(&header);
+            if !transmit_file(path) {
+                drop(file);
+                let Ok(bytes) = std::fs::read(path) else {
+                    return;
+                };
+                transmit(&bytes);
+            }
             self.shown = Some(path.to_path_buf());
             self.has_image = true;
             self.rect = None;
@@ -343,12 +496,53 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
+/// True when the outer terminal can read a local file with `t=f` (Ghostty,
+/// kitty). This keeps even a large PNG read off the pty and out of tmux
+/// passthrough.
+fn file_transfer_supported() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        if tmux_mode().in_tmux {
+            let client = tmux_client_term().to_ascii_lowercase();
+            return client.contains("ghostty") || client.contains("kitty");
+        }
+        let term = std::env::var("TERM").unwrap_or_default().to_ascii_lowercase();
+        let program = std::env::var("TERM_PROGRAM")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if term.contains("foot") || program.contains("foot") {
+            return false;
+        }
+        if term.contains("ghostty")
+            || term.contains("kitty")
+            || program.contains("ghostty")
+            || program.contains("kitty")
+        {
+            return true;
+        }
+        let nonempty = |key: &str| std::env::var(key).is_ok_and(|value| !value.is_empty());
+        nonempty("KITTY_WINDOW_ID") || nonempty("GHOSTTY_RESOURCES_DIR")
+    })
+}
+
+fn transmit_file(path: &Path) -> bool {
+    if !file_transfer_supported() {
+        return false;
+    }
+    let payload = base64(path.to_string_lossy().as_bytes());
+    let seq = format!("\x1b_Ga=t,f=100,t=f,i={IMAGE_ID},q=2;{payload}\x1b\\");
+    write_all(&seq);
+    true
+}
+
 fn transmit(png: &[u8]) {
     if png.is_empty() {
         return;
     }
     let chunks: Vec<&[u8]> = png.chunks(2048).collect();
     let total = chunks.len();
+    let mut out = io::stdout();
+    let tmux = in_tmux();
     let mut buffer = Vec::new();
     for (i, chunk) in chunks.iter().enumerate() {
         let payload = base64(chunk);
@@ -359,10 +553,18 @@ fn transmit(png: &[u8]) {
             more.to_string()
         };
         let seq = format!("\x1b_G{control};{payload}\x1b\\");
-        buffer.extend_from_slice(&wrap(&seq));
+        let wrapped = wrap(&seq);
+        if tmux {
+            // One passthrough sequence per write: a single huge write can be
+            // dropped or stall tmux's output buffer.
+            let _ = out.write_all(&wrapped);
+        } else {
+            buffer.extend_from_slice(&wrapped);
+        }
     }
-    let mut out = io::stdout();
-    let _ = out.write_all(&buffer);
+    if !tmux {
+        let _ = out.write_all(&buffer);
+    }
     let _ = out.flush();
 }
 

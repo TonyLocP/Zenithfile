@@ -1922,16 +1922,17 @@ pub fn meta_lines(app: &mut App) -> Vec<(String, String)> {
     app.meta_cache.clone()
 }
 
-fn compute_meta(app: &App) -> Vec<(String, String)> {
+fn compute_meta(app: &mut App) -> Vec<(String, String)> {
     use std::os::unix::fs::MetadataExt;
-    let panel = &app.panels[app.active];
-    let Some(entry) = panel.current() else {
-        return Vec::new();
+    let entry = match app.panels[app.active].current() {
+        Some(entry) => entry.clone(),
+        None => return Vec::new(),
     };
-    let path = &entry.path;
+    let path = entry.path.clone();
+    let file_size_use_si = app.cfg.file_size_use_si;
     let mut out: Vec<(String, String)> = Vec::new();
     if entry.is_symlink {
-        let target = match std::fs::read_link(path) {
+        let target = match std::fs::read_link(&path) {
             Ok(target) => target.display().to_string(),
             Err(_) => "Link file is broken!".to_string(),
         };
@@ -1940,12 +1941,15 @@ fn compute_meta(app: &App) -> Vec<(String, String)> {
     }
     out.push(("Name".to_string(), entry.name.clone()));
     let size = if entry.is_dir {
-        fs::human_size_with(fs::dir_size(path), app.cfg.file_size_use_si)
+        match app.cached_dir_size(&path) {
+            Some(bytes) => fs::human_size_with(bytes, file_size_use_si),
+            None => "calculating...".to_string(),
+        }
     } else {
-        fs::human_size_with(entry.size, app.cfg.file_size_use_si)
+        fs::human_size_with(entry.size, file_size_use_si)
     };
     out.push(("Size".to_string(), size));
-    let meta = std::fs::symlink_metadata(path).ok();
+    let meta = std::fs::symlink_metadata(&path).ok();
     let modified = entry
         .modified
         .or_else(|| meta.as_ref().and_then(|m| m.modified().ok()));
@@ -1981,7 +1985,7 @@ fn compute_meta(app: &App) -> Vec<(String, String)> {
     if path.is_file() {
         if let Ok(out_cmd) = std::process::Command::new("file")
             .args(["--mime-type", "-b"])
-            .arg(path)
+            .arg(&path)
             .output()
         {
             if out_cmd.status.success() {
@@ -1994,7 +1998,7 @@ fn compute_meta(app: &App) -> Vec<(String, String)> {
     }
     let attributes = std::process::Command::new("lsattr")
         .arg("-d")
-        .arg(path)
+        .arg(&path)
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -2007,12 +2011,12 @@ fn compute_meta(app: &App) -> Vec<(String, String)> {
         .unwrap_or_else(|| "-".repeat(22));
     out.push(("Attributes".to_string(), attributes));
     if app.cfg.enable_md5_checksum && path.is_file() {
-        if let Some(sum) = md5_checksum(path) {
+        if let Some(sum) = md5_checksum(&path) {
             out.push(("MD5Checksum".to_string(), sum));
         }
     }
     if app.cfg.metadata && path.is_file() {
-        out.extend(exiftool_fields(path));
+        out.extend(exiftool_fields(&path));
     }
     const PRIORITY: [&str; 12] = [
         "Name",

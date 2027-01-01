@@ -14,7 +14,9 @@ use ratatui::text::{Line, Span};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub struct Panel {
@@ -341,6 +343,8 @@ struct ImageJob {
     max_h: u32,
     cols: usize,
     rows: usize,
+    /// Render a chafa text preview on the worker instead of a terminal image.
+    chafa: bool,
 }
 
 struct ImageJobResult {
@@ -349,7 +353,8 @@ struct ImageJobResult {
     cols: usize,
     rows: usize,
     png: Option<PathBuf>,
-    sixel: Option<Vec<u8>>,
+    sixel: Option<Vec<sixel::Strip>>,
+    art: Option<Vec<Line<'static>>>,
     pdf: bool,
 }
 
@@ -486,6 +491,11 @@ pub struct App {
     pub meta_offset: usize,
     pub meta_cache_path: Option<PathBuf>,
     pub meta_cache: Vec<(String, String)>,
+    dir_size_tx: mpsc::Sender<(PathBuf, Arc<AtomicBool>)>,
+    dir_size_rx: mpsc::Receiver<(PathBuf, u64)>,
+    dir_size_cache: HashMap<PathBuf, u64>,
+    dir_size_pending: Option<PathBuf>,
+    dir_size_cancel: Option<Arc<AtomicBool>>,
     pub modal: Option<Modal>,
     pub unnamed: Option<Register>,
     pub linemode: Option<vim::Linemode>,
@@ -603,13 +613,59 @@ impl App {
             .collect();
         let panels = vec![panel];
         let (job_tx, job_rx) = mpsc::channel();
+        let (dir_size_tx, dir_size_jobs) = mpsc::channel::<(PathBuf, Arc<AtomicBool>)>();
+        let (dir_size_res_tx, dir_size_rx) = mpsc::channel::<(PathBuf, u64)>();
+        std::thread::spawn(move || {
+            while let Ok((path, cancel)) = dir_size_jobs.recv() {
+                if cancel.load(Ordering::Relaxed) {
+                    continue;
+                }
+                if let Some(size) = fs::dir_size(&path, &cancel) {
+                    if dir_size_res_tx.send((path, size)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
         let (image_tx, image_jobs) = mpsc::channel::<ImageJob>();
         let (image_res_tx, image_rx) = mpsc::channel::<ImageJobResult>();
         std::thread::spawn(move || {
             while let Ok(mut job) = image_jobs.recv() {
-                // Drop queued previews the user already scrolled past.
-                while let Ok(newer) = image_jobs.try_recv() {
-                    job = newer;
+                // Debounce like nnnyaz's image_delay: while keys keep coming,
+                // only preview where the cursor finally lands. This keeps
+                // holding j/k responsive and skips decoding every image passed.
+                let mut closed = false;
+                loop {
+                    match image_jobs.recv_timeout(Duration::from_millis(40)) {
+                        Ok(newer) => job = newer,
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+                if job.chafa {
+                    let source = if job.video {
+                        crate::yacache::ensure_video(&job.source).unwrap_or_else(|| job.source.clone())
+                    } else {
+                        job.source.clone()
+                    };
+                    let art = chafa_art(&source, job.cols, job.rows);
+                    let result = ImageJobResult {
+                        key: job.key,
+                        source: job.source,
+                        cols: job.cols,
+                        rows: job.rows,
+                        png: None,
+                        sixel: None,
+                        art: Some(art),
+                        pdf: job.pdf,
+                    };
+                    if image_res_tx.send(result).is_err() || closed {
+                        break;
+                    }
+                    continue;
                 }
                 // Sixel terminals only need pixels, so opaque fitted previews
                 // are stored as JPEG. Encode the sixel here too, off the UI
@@ -627,7 +683,7 @@ impl App {
                 let sixel = if sixel_mode {
                     png.as_ref()
                         .and_then(|path| image::open(path).ok())
-                        .map(|img| sixel::encode(&img, kitty::in_tmux()))
+                        .map(|img| sixel::encode(&img, kitty::cell_pixels().1))
                 } else {
                     None
                 };
@@ -638,9 +694,10 @@ impl App {
                     rows: job.rows,
                     png,
                     sixel,
+                    art: None,
                     pdf: job.pdf,
                 };
-                if image_res_tx.send(result).is_err() {
+                if image_res_tx.send(result).is_err() || closed {
                     break;
                 }
             }
@@ -686,6 +743,11 @@ impl App {
             meta_offset: 0,
             meta_cache_path: None,
             meta_cache: Vec::new(),
+            dir_size_tx,
+            dir_size_rx,
+            dir_size_cache: HashMap::new(),
+            dir_size_pending: None,
+            dir_size_cancel: None,
             modal: None,
             unnamed: None,
             linemode: None,
@@ -765,6 +827,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.poll_jobs();
+        self.poll_dir_sizes();
         self.auto_refresh();
         if self.jobs.is_empty() {
             self.job_cursor = 0;
@@ -797,8 +860,44 @@ impl App {
         }
         if changed {
             self.preview_path = None;
+            self.dir_size_cache.clear();
+            self.meta_cache_path = None;
             self.refresh_preview();
         }
+    }
+
+    fn poll_dir_sizes(&mut self) {
+        while let Ok((path, size)) = self.dir_size_rx.try_recv() {
+            self.dir_size_cache.insert(path.clone(), size);
+            if self.dir_size_pending.as_deref() == Some(path.as_path()) {
+                self.dir_size_pending = None;
+                self.dir_size_cancel = None;
+            }
+            if self.meta_cache_path.as_deref() == Some(path.as_path()) {
+                self.meta_cache_path = None;
+            }
+        }
+    }
+
+    /// Return the cached recursive size of `path`, or request it from the
+    /// background worker and return `None` while it is still being computed.
+    pub fn cached_dir_size(&mut self, path: &Path) -> Option<u64> {
+        if let Some(&size) = self.dir_size_cache.get(path) {
+            return Some(size);
+        }
+        if self.dir_size_pending.as_deref() != Some(path) {
+            if let Some(cancel) = self.dir_size_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.dir_size_pending = Some(path.to_path_buf());
+            self.dir_size_cancel = Some(Arc::clone(&cancel));
+            if self.dir_size_tx.send((path.to_path_buf(), cancel)).is_err() {
+                self.dir_size_pending = None;
+                self.dir_size_cancel = None;
+            }
+        }
+        None
     }
 
     fn poll_image_jobs(&mut self) {
@@ -808,7 +907,10 @@ impl App {
             }
             let mut fallback_pdf = false;
             if let PreviewKind::Image { art, kitty, .. } = &mut self.preview.kind {
-                if let Some(png) = result.png {
+                if let Some(lines) = result.art {
+                    *kitty = None;
+                    *art = lines;
+                } else if let Some(png) = result.png {
                     if let Some(data) = result.sixel {
                         self.sixel.preload(png.clone(), data);
                     }
@@ -1175,17 +1277,21 @@ impl App {
         if self.image_art_key.as_ref() == Some(&key) {
             return;
         }
-        if kitty::supported() || sixel::supported() {
+        let graphics = kitty::supported() || sixel::supported();
+        if graphics || !pdf {
             self.image_art_key = Some(key.clone());
             if let PreviewKind::Image { art, kitty, .. } = &mut self.preview.kind {
                 *art = Vec::new();
                 *kitty = None;
             }
-            let (cw, ch) = kitty::cell_pixels();
             let cols = self.preview_view_width.saturating_sub(1).max(1);
             let rows = self.preview_view_height.max(1);
-            let max_w = cols as u32 * cw;
-            let max_h = rows as u32 * ch;
+            let (max_w, max_h) = if graphics {
+                let (cw, ch) = kitty::cell_pixels();
+                (cols as u32 * cw, rows as u32 * ch)
+            } else {
+                (0, 0)
+            };
             let _ = self.image_tx.send(ImageJob {
                 key,
                 source,
@@ -1196,35 +1302,15 @@ impl App {
                 max_h,
                 cols,
                 rows,
+                chafa: !graphics,
             });
             return;
         }
-        if pdf {
-            let lines = pdf_text(&source, self.palette);
-            self.image_art_key = Some(key);
-            self.preview = Preview {
-                kind: PreviewKind::Text(lines),
-            };
-            return;
-        }
-        let source = if video {
-            crate::yacache::ensure_video(&source).unwrap_or(source)
-        } else {
-            source
-        };
-        let art = chafa_art(
-            &source,
-            self.preview_view_width.saturating_sub(1),
-            self.preview_view_height,
-        );
+        let lines = pdf_text(&source, self.palette);
         self.image_art_key = Some(key);
-        if let PreviewKind::Image {
-            art: slot, kitty, ..
-        } = &mut self.preview.kind
-        {
-            *slot = art;
-            *kitty = None;
-        }
+        self.preview = Preview {
+            kind: PreviewKind::Text(lines),
+        };
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -2370,6 +2456,8 @@ impl App {
         let show_hidden = self.show_hidden;
         self.panel_mut().reload(show_hidden, select);
         self.preview_path = None;
+        self.dir_size_cache.clear();
+        self.meta_cache_path = None;
         self.refresh_preview();
     }
 
@@ -4179,6 +4267,22 @@ impl App {
             return;
         }
 
+        // Osu! archives are zip or opaque binary files, so xdg-open sends them
+        // to an archive tool. Use the osu! handler like Yazi does.
+        if is_osu_archive_ext(&ext) && command_exists("osu-import") {
+            let result = std::process::Command::new("osu-import")
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            match result {
+                Ok(_) => self.info(format!("opened {} with osu!", path.display())),
+                Err(e) => self.error(format!("cannot open {} with osu!: {e}", path.display())),
+            }
+            return;
+        }
+
         // Text files open in the editor inside the current terminal, like Yazi,
         // instead of asking xdg-open to start a new terminal window.
         if is_text_file(path) {
@@ -5076,6 +5180,12 @@ fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     f.by_ref().take(limit).read_to_end(&mut buf).ok()?;
     Some(buf)
+}
+
+/// Osu! files that the osu! handler imports: beatmap archives, skins and
+/// replays.
+fn is_osu_archive_ext(ext: &str) -> bool {
+    matches!(ext, "osz" | "osz2" | "osk" | "osr")
 }
 
 /// True when a file looks like text: not a known binary type, and the first

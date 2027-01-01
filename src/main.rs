@@ -229,6 +229,9 @@ fn main() -> io::Result<()> {
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
     kitty::detect_cell_aspect();
+    // Kitty graphics inside tmux need pane passthrough. Enable it only for a
+    // Kitty-family tmux client, and restore the pane option on exit.
+    let passthrough_guard = kitty::prepare_tmux_passthrough();
     let enhanced = enable_keyboard_enhancement();
     install_panic_hook(enhanced);
     let mut app = app::App::new(cli.paths, loaded);
@@ -237,6 +240,9 @@ fn main() -> io::Result<()> {
     app.print_last_dir = cli.print_last_dir;
     let result = run(&mut terminal, &mut app, enhanced);
     app.hide_graphics();
+    if let Some(guard) = passthrough_guard {
+        guard.restore();
+    }
     if enhanced {
         let _ = crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }

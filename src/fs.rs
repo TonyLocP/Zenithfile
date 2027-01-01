@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use crate::config::home_dir;
@@ -185,15 +186,24 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
 }
 
 /// Total byte size of all files under `path`, without following symlinks.
-/// Unreadable entries are skipped.
-pub fn dir_size(path: &Path) -> u64 {
+/// Unreadable entries are skipped. Returns `None` when `cancel` is set.
+pub fn dir_size(path: &Path, cancel: &AtomicBool) -> Option<u64> {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
-        for entry in rd.flatten() {
+        for entry in rd {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let Ok(entry) = entry else {
+                continue;
+            };
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
@@ -204,7 +214,7 @@ pub fn dir_size(path: &Path) -> u64 {
             }
         }
     }
-    total
+    Some(total)
 }
 
 pub fn human_size_with(bytes: u64, si: bool) -> String {
