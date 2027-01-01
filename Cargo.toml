@@ -15,7 +15,7 @@ crossterm = { version = "0.28", default-features = false, features = ["events"] 
 libc = "0.2"
 unicode-width = "0.2"
 image = { version = "0.25", default-features = false, features = ["default"] }
-color_quant = "1"
+quantette = { version = "0.6", default-features = false, features = ["std"] }
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_128", "alloc"] }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 

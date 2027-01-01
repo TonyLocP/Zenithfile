@@ -209,6 +209,20 @@ fn looks_like_kitty_terminal(name: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
+/// True when this process runs inside Herdr, which renders Kitty graphics for
+/// its panes. Herdr sets `TERM_PROGRAM=herdr` and a generic `TERM`, so the
+/// terminal name checks alone miss the outer Ghostty/Kitty client.
+fn herdr_active() -> bool {
+    ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+}
+
+fn looks_like_sixel_terminal(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("foot") || lower.contains("sixel")
+}
+
 /// True when the outer terminal can show Kitty graphics and tmux (if present)
 /// lets the escape sequences pass through.
 pub fn supported() -> bool {
@@ -235,7 +249,22 @@ pub fn supported() -> bool {
         }
         let term = std::env::var("TERM").unwrap_or_default();
         let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-        looks_like_kitty_terminal(&format!("{term} {program}"))
+        if looks_like_kitty_terminal(&format!("{term} {program}")) {
+            return true;
+        }
+        // Herdr is a multiplexer: its client renders Kitty graphics for the
+        // pane, while TERM/TERM_PROGRAM describe Herdr itself.
+        if herdr_active() {
+            return true;
+        }
+        // Ghostty started from another terminal keeps this variable; only
+        // trust it when the terminal does not say it is a Sixel terminal.
+        if !looks_like_sixel_terminal(&format!("{term} {program}"))
+            && std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some_and(|value| !value.is_empty())
+        {
+            return true;
+        }
+        false
     })
 }
 
@@ -502,6 +531,11 @@ fn base64(data: &[u8]) -> String {
 fn file_transfer_supported() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
+        // Herdr (and tmux) parse the graphics commands from the pane pty
+        // themselves; send the PNG in chunks instead of asking for a file.
+        if herdr_active() {
+            return false;
+        }
         if tmux_mode().in_tmux {
             let client = tmux_client_term().to_ascii_lowercase();
             return client.contains("ghostty") || client.contains("kitty");

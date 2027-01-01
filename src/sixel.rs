@@ -3,15 +3,18 @@
 //! Foot does not support the Kitty graphics protocol, so images are painted
 //! directly on the terminal grid as Sixel data instead. The fitted image from
 //! the background worker is quantized to an adaptive 255/256-colour palette
-//! with Floyd-Steinberg dithering and emitted as Sixel strips. tmux drops any
-//! DCS larger than 1 MiB and tmux 3.8 draws Sixel itself, so strips are split
-//! at cell-row boundaries under that limit and are sent plain to tmux when it
-//! supports native Sixel, or through passthrough on older tmux builds.
+//! with Wu's quantizer (the same encoder Yazi uses) and emitted as Sixel
+//! strips. tmux drops any DCS larger than 1 MiB and tmux 3.8 draws Sixel
+//! itself, so strips are split at cell-row boundaries under that limit and are
+//! sent plain to tmux when it supports native Sixel, or through passthrough on
+//! older tmux builds.
 
-use color_quant::NeuQuant;
 use image::DynamicImage;
+use quantette::color_map::IndexedColorMap;
+use quantette::deps::palette::Srgb;
+use quantette::wu::{BinnerU8x3, WuU8x3};
+use quantette::PaletteSize;
 use ratatui::layout::Rect;
-use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -60,36 +63,85 @@ fn wrap_tmux() -> bool {
     crate::kitty::in_tmux() && !crate::kitty::tmux_native_sixel()
 }
 
-/// 32x32x32 nearest-palette lookup (5 bits per channel).
-fn palette_lut(palette: &[u8], colors: usize) -> Vec<u8> {
-    let mut lut = vec![0u8; 32 * 32 * 32];
-    for r in 0..32usize {
-        let rv = (r * 8 + 4) as i32;
-        for g in 0..32usize {
-            let gv = (g * 8 + 4) as i32;
-            for b in 0..32usize {
-                let bv = (b * 8 + 4) as i32;
-                let mut best = 0usize;
-                let mut bestd = i32::MAX;
-                for i in 0..colors {
-                    let dr = rv - i32::from(palette[i * 3]);
-                    let dg = gv - i32::from(palette[i * 3 + 1]);
-                    let db = bv - i32::from(palette[i * 3 + 2]);
-                    let d = dr * dr + dg * dg + db * db;
-                    if d < bestd {
-                        bestd = d;
-                        best = i;
-                    }
-                }
-                lut[(r << 10) | (g << 5) | b] = best as u8;
-            }
-        }
-    }
-    lut
-}
-
 fn transparent(w: u32, h: u32) -> Vec<u8> {
     format!("\x1bP9;1q\"1;1;{w};{h}\x1b\\").into_bytes()
+}
+
+/// Quantized image: palette indices per pixel (`u16::MAX` = transparent) and
+/// the palette. Palette index 0 is left free for transparency when the image
+/// has alpha, so opaque pixels are shifted by one.
+struct Indexed {
+    width: usize,
+    height: usize,
+    indices: Vec<u16>,
+    palette: Vec<Srgb<u8>>,
+    offset: u8,
+}
+
+fn index_image(img: &DynamicImage) -> Option<Indexed> {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (w, h) = (w as usize, h as usize);
+    let has_alpha = rgba.pixels().any(|p| p[3] < 128);
+
+    let mut sample: Vec<Srgb<u8>> = Vec::new();
+    for p in rgba.pixels() {
+        if p[3] >= 128 {
+            sample.push(Srgb::new(p[0], p[1], p[2]));
+        }
+    }
+    if sample.is_empty() {
+        return Some(Indexed {
+            width: w,
+            height: h,
+            indices: vec![u16::MAX; w * h],
+            palette: Vec::new(),
+            offset: 0,
+        });
+    }
+
+    let colors = 256u16 - u16::from(has_alpha);
+    let wu = WuU8x3::run_slice(&sample, BinnerU8x3::rgb()).ok()?;
+    let color_map = wu.color_map(PaletteSize::try_from(colors).ok()?);
+    let mapped = color_map.map_to_indices(&sample);
+    let palette = color_map.into_palette().into_vec();
+
+    let offset = u8::from(has_alpha);
+    let mut indices = Vec::with_capacity(w * h);
+    let mut next = 0usize;
+    for p in rgba.pixels() {
+        if p[3] < 128 {
+            indices.push(u16::MAX);
+        } else {
+            indices.push(u16::from(mapped[next]) + u16::from(offset));
+            next += 1;
+        }
+    }
+    Some(Indexed {
+        width: w,
+        height: h,
+        indices,
+        palette,
+        offset,
+    })
+}
+
+fn palette_defs(palette: &[Srgb<u8>], offset: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(palette.len() * 20);
+    for (i, c) in palette.iter().enumerate() {
+        let _ = write!(
+            out,
+            "#{};2;{};{};{}",
+            i + usize::from(offset),
+            u16::from(c.red) * 100 / 255,
+            u16::from(c.green) * 100 / 255,
+            u16::from(c.blue) * 100 / 255
+        );
+    }
+    out
 }
 
 /// Encode an RGBA image as one or more sixel strips. Transparent pixels are
@@ -99,145 +151,105 @@ pub fn encode(img: &DynamicImage, cell_height: u32) -> Vec<Strip> {
 }
 
 fn encode_with_limit(img: &DynamicImage, cell_height: u32, max_dcs: usize) -> Vec<Strip> {
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    if w == 0 || h == 0 {
+    let Some(idx) = index_image(img) else {
         return Vec::new();
-    }
-    let (w, h) = (w as usize, h as usize);
-
-    let has_alpha = rgba.pixels().any(|p| p[3] < 128);
-    let mut sample = Vec::with_capacity(rgba.len());
-    for p in rgba.pixels() {
-        if p[3] >= 128 {
-            sample.extend_from_slice(&[p[0], p[1], p[2], 255]);
-        }
-    }
-    if sample.is_empty() {
+    };
+    let (w, h) = (idx.width, idx.height);
+    if idx.palette.is_empty() {
         return vec![Strip {
             row: 0,
             data: transparent(w as u32, h as u32),
         }];
     }
+    let defs = palette_defs(&idx.palette, idx.offset);
 
-    // Index 0 is kept free for transparency when the image has alpha.
-    let colors = if has_alpha { 255 } else { 256 };
-    let samplefac = if sample.len() / 4 > 250_000 { 20 } else { 10 };
-    let quant = NeuQuant::new(samplefac, colors, &sample);
-    let palette = quant.color_map_rgb();
-    let lut = palette_lut(&palette, colors);
-    let offset = u8::from(has_alpha);
-
-    // Map every pixel through the palette with Floyd-Steinberg dithering so
-    // smooth gradients do not band. `u16::MAX` is a transparent pixel.
-    let mut pixels: Vec<u16> = vec![u16::MAX; w * h];
-    let mut err_cur = vec![[0f32; 3]; w + 2];
-    let mut err_next = vec![[0f32; 3]; w + 2];
+    // Encode every row once at its global band position. One DCS is enough
+    // unless it would exceed the terminal's buffer limit (tmux).
+    let mut rows = Vec::new();
     for y in 0..h {
-        err_next.fill([0.0; 3]);
-        for x in 0..w {
-            let p = rgba.get_pixel(x as u32, y as u32);
-            if p[3] < 128 {
-                err_cur[x + 1] = [0.0; 3];
-                continue;
-            }
-            let e = err_cur[x + 1];
-            let r = (f32::from(p[0]) + e[0]).clamp(0.0, 255.0);
-            let g = (f32::from(p[1]) + e[1]).clamp(0.0, 255.0);
-            let b = (f32::from(p[2]) + e[2]).clamp(0.0, 255.0);
-            let key = ((r as usize >> 3) << 10) | ((g as usize >> 3) << 5) | (b as usize >> 3);
-            let ci = usize::from(lut[key]);
-            pixels[y * w + x] = u16::from(ci as u8 + offset);
-            let dr = r - f32::from(palette[ci * 3]);
-            let dg = g - f32::from(palette[ci * 3 + 1]);
-            let db = b - f32::from(palette[ci * 3 + 2]);
-            let right = [dr * 7.0 / 16.0, dg * 7.0 / 16.0, db * 7.0 / 16.0];
-            err_cur[x + 2][0] += right[0];
-            err_cur[x + 2][1] += right[1];
-            err_cur[x + 2][2] += right[2];
-            let down_left = [dr * 3.0 / 16.0, dg * 3.0 / 16.0, db * 3.0 / 16.0];
-            err_next[x][0] += down_left[0];
-            err_next[x][1] += down_left[1];
-            err_next[x][2] += down_left[2];
-            err_next[x + 1][0] += dr * 5.0 / 16.0;
-            err_next[x + 1][1] += dg * 5.0 / 16.0;
-            err_next[x + 1][2] += db * 5.0 / 16.0;
-            err_next[x + 2][0] += dr / 16.0;
-            err_next[x + 2][1] += dg / 16.0;
-            err_next[x + 2][2] += db / 16.0;
-        }
-        std::mem::swap(&mut err_cur, &mut err_next);
-    }
-
-    let mut palette_defs = String::new();
-    for i in 0..colors {
-        let (r, g, b) = (palette[i * 3], palette[i * 3 + 1], palette[i * 3 + 2]);
-        let _ = write!(
-            palette_defs,
-            "#{};2;{};{};{}",
-            i + usize::from(offset),
-            u16::from(r) * 100 / 255,
-            u16::from(g) * 100 / 255,
-            u16::from(b) * 100 / 255
+        push_row(
+            &mut rows,
+            &idx.indices[y * w..(y + 1) * w],
+            b'?' + (1 << (y % 6)),
         );
+        rows.push(b'$');
+        if y % 6 == 5 && y + 1 < h {
+            rows.push(b'-');
+        }
+    }
+    let header = format!("\x1bP9;1q\"1;1;{w};{h}");
+    if header.len() + defs.len() + rows.len() + 2 <= max_dcs {
+        let mut data = Vec::with_capacity(header.len() + defs.len() + rows.len() + 2);
+        data.extend_from_slice(header.as_bytes());
+        data.extend_from_slice(&defs);
+        data.extend_from_slice(&rows);
+        data.extend_from_slice(b"\x1b\\");
+        return vec![Strip { row: 0, data }];
     }
 
-    // Split at cell-row boundaries so each strip can be placed at the matching
-    // cell row. Pixel rows use local band positions, so every strip starts at
-    // sixel band row 0 regardless of where the previous strip ended.
+    // Too big for a single DCS: split at cell-row boundaries so each strip
+    // can be placed at the matching cell row.
     let cell_rows = cell_height.max(1) as usize;
     let mut strips = Vec::new();
     let mut start = 0usize;
     while start < h {
         let mut end = start;
-        let mut size = palette_defs.len() + 64;
+        let mut band: Vec<u8> = Vec::new();
         while end < h {
-            let cell_end = (end + cell_rows).min(h);
-            let mut cell_size = 0usize;
-            for y in end..cell_end {
-                cell_size += row_size(&pixels[y * w..(y + 1) * w]);
+            let chunk_end = (end + cell_rows).min(h);
+            let mut chunk = Vec::new();
+            for y in end..chunk_end {
+                let local = y - start;
+                push_row(
+                    &mut chunk,
+                    &idx.indices[y * w..(y + 1) * w],
+                    b'?' + (1 << (local % 6)),
+                );
+                chunk.push(b'$');
+                if local % 6 == 5 && y + 1 < h {
+                    chunk.push(b'-');
+                }
             }
-            if end > start && size + cell_size > max_dcs {
+            // Keep the palette overhead inside the limit too.
+            if end > start && band.len() + chunk.len() + defs.len() + 40 > max_dcs {
                 break;
             }
-            size += cell_size;
-            end = cell_end;
+            band.extend_from_slice(&chunk);
+            end = chunk_end;
+        }
+        while band.last() == Some(&b'-') {
+            band.pop();
         }
         let band_h = end - start;
-        let mut band = String::with_capacity(size + 32);
-        let _ = write!(band, "\x1bP9;1q\"1;1;{w};{band_h}");
-        band.push_str(&palette_defs);
-        for y in start..end {
-            let local = y - start;
-            let row = &pixels[y * w..(y + 1) * w];
-            push_row(&mut band, row, (b'?' + (1 << (local % 6))) as char);
-            band.push('$');
-            if local % 6 == 5 && y + 1 < end {
-                band.push('-');
-            }
-        }
-        band.push_str("\x1b\\");
+        let mut data = Vec::with_capacity(band.len() + defs.len() + 40);
+        let _ = write!(data, "\x1bP9;1q\"1;1;{w};{band_h}");
+        data.extend_from_slice(&defs);
+        data.extend_from_slice(&band);
+        data.extend_from_slice(b"\x1b\\");
         strips.push(Strip {
             row: (start / cell_rows) as u16,
-            data: band.into_bytes(),
+            data,
         });
         start = end;
     }
     strips
 }
 
-fn digits(mut n: usize) -> usize {
-    let mut d = 1;
-    while n >= 10 {
+fn push_usize(out: &mut Vec<u8>, mut n: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
         n /= 10;
-        d += 1;
+        if n == 0 {
+            break;
+        }
     }
-    d
+    out.extend_from_slice(&buf[i..]);
 }
 
-/// Exact encoded size of one row, including its trailing `$` and possible `-`.
-fn row_size(row: &[u16]) -> usize {
-    let mut len = 2;
+fn push_row(out: &mut Vec<u8>, row: &[u16], c: u8) {
     let mut x = 0usize;
     while x < row.len() {
         let value = row[x];
@@ -248,39 +260,16 @@ fn row_size(row: &[u16]) -> usize {
         let count = end - x;
         if value == u16::MAX {
             if count > 1 {
-                len += 1 + digits(count);
+                out.push(b'!');
+                push_usize(out, count);
             }
-            len += 1;
+            out.push(b'?');
         } else {
-            len += 1 + digits(usize::from(value));
+            out.push(b'#');
+            push_usize(out, usize::from(value));
             if count > 1 {
-                len += 1 + digits(count);
-            }
-            len += 1;
-        }
-        x = end;
-    }
-    len
-}
-
-fn push_row(out: &mut String, row: &[u16], c: char) {
-    let mut x = 0usize;
-    while x < row.len() {
-        let value = row[x];
-        let mut end = x + 1;
-        while end < row.len() && row[end] == value {
-            end += 1;
-        }
-        let count = end - x;
-        if value == u16::MAX {
-            if count > 1 {
-                let _ = write!(out, "!{count}");
-            }
-            out.push('?');
-        } else {
-            let _ = write!(out, "#{value}");
-            if count > 1 {
-                let _ = write!(out, "!{count}");
+                out.push(b'!');
+                push_usize(out, count);
             }
             out.push(c);
         }
