@@ -297,7 +297,16 @@ zenithfile --hotkey-file FILE        # use another hotkeys.toml
 zenithfile --with-config-override debug=true   # repeatable KEY=VALUE overrides
 zenithfile --fix-hotkeys             # append missing default hotkeys
 zenithfile --fix-config-file         # append missing config fields
+zenithfile --update                  # download the newest release and replace this binary
 ```
+
+`--update` downloads the newest release archive for this platform (Linux x86_64
+or aarch64), checks its SHA-256 checksum, and replaces the running binary. It
+needs `curl` (or `wget`) and `tar`, and the binary's directory must be writable.
+When the newest release is already installed it prints that and exits 0.
+`--update` needs a published GitHub release with a `zenithfile-<target>.tar.gz`
+archive and its `.sha256` file. If no release exists yet, update from a checkout
+with `git pull && cargo build --release`.
 
 `Q` also writes `cd '<directory>'` to the lastdir state file in
 `~/.local/state/zenithfile`.

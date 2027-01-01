@@ -7,6 +7,7 @@ mod modal;
 mod plugin;
 mod sixel;
 mod ui;
+mod update;
 mod vim;
 mod yacache;
 
@@ -132,6 +133,7 @@ fn parse_cli() -> Cli {
                      -di, --debug-info         print debug information\n  \
                      -fh, --fix-hotkeys        append missing default hotkeys\n  \
                      -fch, --fix-config-file   append missing config fields\n  \
+                     --update                  download the newest release and replace this binary\n  \
                      -v, --version             print the version",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -189,6 +191,20 @@ fn parse_cli() -> Cli {
             }
             "-fh" | "--fix-hotkeys" => out.fix_hotkeys = true,
             "-fch" | "--fix-config-file" => out.fix_config = true,
+            "--update" => match update::run() {
+                Ok(update::Outcome::UpToDate(version)) => {
+                    println!("zenithfile {version} is already up to date");
+                    std::process::exit(0);
+                }
+                Ok(update::Outcome::Updated { from, to, path }) => {
+                    println!("updated zenithfile {from} -> {to} ({})", path.display());
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    eprintln!("zenithfile: update failed: {err}");
+                    std::process::exit(1);
+                }
+            },
             _ if name.starts_with('-') => {
                 eprintln!("zenithfile: unknown option {name}\nTry --help.");
                 std::process::exit(2);
