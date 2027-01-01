@@ -31,7 +31,7 @@ zenithfile() {
   fi
 
   if [[ -s $cwd_file ]]; then
-    cd -- "$(<"$cwd_file")"
+    builtin cd -- "$(<"$cwd_file")"
   fi
   rm -f -- "$cwd_file"
   return $code
