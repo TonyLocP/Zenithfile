@@ -341,41 +341,50 @@ fn write_entry(target: &Path, bytes: &[u8]) -> io::Result<()> {
         return Err(err);
     }
     if target.parent() == Some(fitted_dir().as_path()) {
-        prune_fitted(fitted_dir().as_path(), MAX_FITTED_FILES);
+        prune_fitted(fitted_dir().as_path(), MAX_FITTED_FILES, MAX_FITTED_BYTES);
     }
     Ok(())
 }
 
-/// Folder for the PNGs fitted to the preview cell size.
+/// Folder for the images fitted to the preview cell size.
 fn fitted_dir() -> PathBuf {
     env::temp_dir().join("zenithfile-kitty")
 }
 
 const MAX_FITTED_FILES: usize = 512;
+const MAX_FITTED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Best-effort eviction so the fitted preview cache cannot grow without
-/// bound: delete the oldest files when there are more than `max`.
-fn prune_fitted(dir: &Path, max: usize) {
+/// bound: delete the oldest files until the folder has at most `max_files`
+/// files and at most `max_bytes` bytes.
+fn prune_fitted(dir: &Path, max_files: usize, max_bytes: u64) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<(PathBuf, SystemTime)> = rd
+    let mut files: Vec<(PathBuf, SystemTime, u64)> = rd
         .flatten()
         .filter_map(|e| {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) == Some("tmp") {
                 return None;
             }
-            Some((p, e.metadata().ok()?.modified().ok()?))
+            let meta = e.metadata().ok()?;
+            Some((p, meta.modified().ok()?, meta.len()))
         })
         .collect();
-    if files.len() <= max {
+    let mut total: u64 = files.iter().map(|(_, _, len)| *len).sum();
+    if files.len() <= max_files && total <= max_bytes {
         return;
     }
-    files.sort_by_key(|(_, t)| *t);
-    let excess = files.len() - max;
-    for (p, _) in files.into_iter().take(excess) {
-        let _ = fs::remove_file(p);
+    files.sort_by_key(|(_, t, _)| *t);
+    let mut count = files.len();
+    for (path, _, len) in files {
+        if count <= max_files && total <= max_bytes {
+            break;
+        }
+        let _ = fs::remove_file(path);
+        count -= 1;
+        total = total.saturating_sub(len);
     }
 }
 
@@ -425,9 +434,21 @@ fn render_pdf(source: &Path, max_w: u32, max_h: u32, out_png: &Path) -> Option<D
     decode_cached(out_png)
 }
 
-/// Build (or reuse) a PNG sized to fit `max_w` x `max_h` pixels for the Kitty
-/// preview. This runs on the image worker thread; the resulting PNG path is
-/// cached under the temp directory so repeated views are instant.
+/// Encode a fitted image for disk. Sixel only needs the pixels, so opaque
+/// images are stored as JPEG (about 8x smaller than PNG and faster to decode).
+/// Kitty transmits PNG, so `jpeg` is false there and PNG is always used.
+fn fitted_format(fitted: &DynamicImage, jpeg: bool) -> (&'static str, Vec<u8>) {
+    if jpeg && !fitted.color().has_alpha() {
+        ("jpg", encode(fitted, "jpg", 92).unwrap_or_default())
+    } else {
+        ("png", encode(fitted, "png", 90).unwrap_or_default())
+    }
+}
+
+/// Build (or reuse) an image sized to fit `max_w` x `max_h` pixels for the
+/// preview. This runs on the image worker thread; the resulting path is cached
+/// under the temp directory so repeated views are instant. When `jpeg` is true
+/// (Sixel terminals), opaque previews are stored as JPEG to save space.
 pub fn prepare_png(
     source: &Path,
     video: bool,
@@ -435,14 +456,15 @@ pub fn prepare_png(
     seek: f64,
     max_w: u32,
     max_h: u32,
+    jpeg: bool,
 ) -> Option<PathBuf> {
     let target = target(source)?;
     let max_w = max_w.max(16);
     let max_h = max_h.max(16);
     let dir = fitted_dir();
     fs::create_dir_all(&dir).ok()?;
-    // Key the fitted PNG by the source signature, media kind, seek position and
-    // box size, so a repeated view returns immediately without decoding.
+    // Key the fitted image by the source signature, media kind, seek position,
+    // box size and format, so a repeated view returns without decoding.
     let mut hasher = DefaultHasher::new();
     1u8.hash(&mut hasher);
     target.hash(&mut hasher);
@@ -457,10 +479,14 @@ pub fn prepare_png(
     }
     max_w.hash(&mut hasher);
     max_h.hash(&mut hasher);
+    jpeg.hash(&mut hasher);
     let hash = hasher.finish();
-    let out = dir.join(format!("{hash:016x}.png"));
-    if nonempty(&out) {
-        return Some(out);
+    let base = dir.join(format!("{hash:016x}"));
+    for ext in ["jpg", "png"] {
+        let hit = base.with_extension(ext);
+        if nonempty(&hit) {
+            return Some(hit);
+        }
     }
 
     if pdf {
@@ -486,7 +512,11 @@ pub fn prepare_png(
             }
         };
         let fitted = fit_image(&img, max_w, max_h);
-        let bytes = encode(&fitted, "png", 90).ok()?;
+        let (ext, bytes) = fitted_format(&fitted, jpeg);
+        if bytes.is_empty() {
+            return None;
+        }
+        let out = base.with_extension(ext);
         write_entry(&out, &bytes).ok()?;
         return Some(out);
     }
@@ -499,7 +529,11 @@ pub fn prepare_png(
             let _ = fs::remove_file(&tmp);
             let img = img?;
             let fitted = fit_image(&img, max_w, max_h);
-            let bytes = encode(&fitted, "png", 90).ok()?;
+            let (ext, bytes) = fitted_format(&fitted, jpeg);
+            if bytes.is_empty() {
+                return None;
+            }
+            let out = base.with_extension(ext);
             write_entry(&out, &bytes).ok()?;
             return Some(out);
         }
@@ -510,7 +544,11 @@ pub fn prepare_png(
         };
         let img = decode_cached(&cached)?;
         let fitted = fit_image(&img, max_w, max_h);
-        let bytes = encode(&fitted, "png", 90).ok()?;
+        let (ext, bytes) = fitted_format(&fitted, jpeg);
+        if bytes.is_empty() {
+            return None;
+        }
+        let out = base.with_extension(ext);
         write_entry(&out, &bytes).ok()?;
         return Some(out);
     }
@@ -529,7 +567,11 @@ pub fn prepare_png(
     };
     if let Some(img) = cached {
         let fitted = fit_image(&img, max_w, max_h);
-        let bytes = encode(&fitted, "png", 90).ok()?;
+        let (ext, bytes) = fitted_format(&fitted, jpeg);
+        if bytes.is_empty() {
+            return None;
+        }
+        let out = base.with_extension(ext);
         write_entry(&out, &bytes).ok()?;
         return Some(out);
     }
@@ -548,11 +590,16 @@ pub fn prepare_png(
             }
         });
         let fitted = fit_image(&capped, max_w, max_h);
-        let result = encode(&fitted, "png", 90).ok();
+        let (fitted_ext, bytes) = fitted_format(&fitted, jpeg);
         let _ = cache_writer.join();
-        result
-    })?;
-    write_entry(&out, &fitted_bytes).ok()?;
+        (fitted_ext, bytes)
+    });
+    let (fitted_ext, bytes) = fitted_bytes;
+    if bytes.is_empty() {
+        return None;
+    }
+    let out = base.with_extension(fitted_ext);
+    write_entry(&out, &bytes).ok()?;
     Some(out)
 }
 
@@ -580,7 +627,7 @@ mod tests {
         let target = target(&src).unwrap();
         let _ = fs::remove_file(&target);
 
-        let first = prepare_png(&src, false, false, 0.0, 32, 32).unwrap();
+        let first = prepare_png(&src, false, false, 0.0, 32, 32, false).unwrap();
         assert!(nonempty(&target));
         // Replace Yazi's cache entry with a blue image. A second preview must
         // read that entry instead of re-encoding the black source file.
@@ -591,10 +638,28 @@ mod tests {
         ));
         fs::write(&target, encode(&blue, "png", 90).unwrap()).unwrap();
         let _ = fs::remove_file(&first);
-        let out = prepare_png(&src, false, false, 0.0, 32, 32).unwrap();
+        let out = prepare_png(&src, false, false, 0.0, 32, 32, false).unwrap();
         let decoded = image::open(&out).unwrap().to_rgb8();
         let pixel = decoded.get_pixel(0, 0);
         assert!(pixel[2] > 200 && pixel[0] < 40, "expected blue cache image, got {pixel:?}");
+        let _ = fs::remove_file(&out);
+        let _ = fs::remove_file(&target);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sixel_mode_stores_opaque_previews_as_jpeg() {
+        let dir = env::temp_dir().join(format!("zenithfile-jpeg-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source.png");
+        let img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(64, 64, image::Rgb([10, 20, 30])));
+        fs::write(&src, encode(&img, "png", 90).unwrap()).unwrap();
+        let target = target(&src).unwrap();
+        let _ = fs::remove_file(&target);
+        let out = prepare_png(&src, false, false, 0.0, 64, 64, true).expect("sixel preview");
+        assert_eq!(out.extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert!(nonempty(&out));
         let _ = fs::remove_file(&out);
         let _ = fs::remove_file(&target);
         let _ = fs::remove_dir_all(&dir);
@@ -658,7 +723,7 @@ mod tests {
             fs::write(&src, &pdf).unwrap();
             let target = target(&src).unwrap();
             let _ = fs::remove_file(&target);
-            let out = prepare_png(&src, false, true, 0.0, 64, 64).expect("pdf preview png");
+            let out = prepare_png(&src, false, true, 0.0, 64, 64, false).expect("pdf preview png");
             assert!(nonempty(&out));
             assert!(nonempty(&target), "pdf preview should fill the shared Yazi cache");
             let img = image::open(&out).unwrap();
@@ -677,8 +742,8 @@ mod tests {
                 .status()
                 .unwrap();
             if status.success() {
-                let first = prepare_png(&video, true, false, 0.0, 96, 64).expect("video frame 0");
-                let later = prepare_png(&video, true, false, 1.0, 96, 64).expect("video frame 1s");
+                let first = prepare_png(&video, true, false, 0.0, 96, 64, false).expect("video frame 0");
+                let later = prepare_png(&video, true, false, 1.0, 96, 64, false).expect("video frame 1s");
                 assert!(nonempty(&first) && nonempty(&later));
                 assert_ne!(first, later);
                 assert_ne!(
@@ -730,12 +795,18 @@ mod tests {
             let ft = fs::FileTimes::new().set_modified(t);
             fs::OpenOptions::new().write(true).open(&p).unwrap().set_times(ft).unwrap();
         }
-        prune_fitted(&dir, 4);
+        prune_fitted(&dir, 4, u64::MAX);
         assert!(dir.join("0.png").exists() == false);
         assert!(dir.join("1.png").exists() == false);
         for i in 2..6 {
             assert!(dir.join(format!("{i}.png")).exists());
         }
+        // Byte cap deletes the oldest remaining files too.
+        prune_fitted(&dir, 4, 2);
+        assert!(dir.join("2.png").exists() == false);
+        assert!(dir.join("3.png").exists() == false);
+        assert!(dir.join("4.png").exists());
+        assert!(dir.join("5.png").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

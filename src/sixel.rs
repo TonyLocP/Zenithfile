@@ -12,7 +12,7 @@ use ratatui::layout::Rect;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 fn term_hint(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -245,7 +245,7 @@ pub fn clear(rect: Rect) -> io::Result<()> {
 #[derive(Default)]
 pub struct SixelGraphics {
     drawn: Option<(PathBuf, Rect)>,
-    cache: Option<(PathBuf, Vec<u8>)>,
+    cache: Option<(PathBuf, Arc<Vec<u8>>)>,
 }
 
 impl SixelGraphics {
@@ -260,6 +260,12 @@ impl SixelGraphics {
         if let Some((_, rect)) = self.drawn.take() {
             let _ = clear(rect);
         }
+    }
+
+    /// Keep encoded sixel data that the image worker already prepared, so the
+    /// UI thread only has to write the bytes.
+    pub fn preload(&mut self, path: PathBuf, data: Vec<u8>) {
+        self.cache = Some((path, Arc::new(data)));
     }
 
     /// Paint `wanted`, or remove the current image when it is `None`.
@@ -285,15 +291,15 @@ impl SixelGraphics {
         }
     }
 
-    fn data_for(&mut self, path: &Path) -> Option<Vec<u8>> {
+    fn data_for(&mut self, path: &Path) -> Option<Arc<Vec<u8>>> {
         if let Some((cached, data)) = &self.cache {
             if cached == path {
-                return Some(data.clone());
+                return Some(Arc::clone(data));
             }
         }
         let img = image::open(path).ok()?;
-        let bytes = encode(&img, crate::kitty::in_tmux());
-        self.cache = Some((path.to_path_buf(), bytes.clone()));
+        let bytes = Arc::new(encode(&img, crate::kitty::in_tmux()));
+        self.cache = Some((path.to_path_buf(), Arc::clone(&bytes)));
         Some(bytes)
     }
 }

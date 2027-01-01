@@ -349,6 +349,7 @@ struct ImageJobResult {
     cols: usize,
     rows: usize,
     png: Option<PathBuf>,
+    sixel: Option<Vec<u8>>,
     pdf: bool,
 }
 
@@ -610,6 +611,10 @@ impl App {
                 while let Ok(newer) = image_jobs.try_recv() {
                     job = newer;
                 }
+                // Sixel terminals only need pixels, so opaque fitted previews
+                // are stored as JPEG. Encode the sixel here too, off the UI
+                // thread, so showing a new image does not stall drawing.
+                let sixel_mode = sixel::supported() && !kitty::supported();
                 let png = crate::yacache::prepare_png(
                     &job.source,
                     job.video,
@@ -617,13 +622,22 @@ impl App {
                     job.seek,
                     job.max_w,
                     job.max_h,
+                    sixel_mode,
                 );
+                let sixel = if sixel_mode {
+                    png.as_ref()
+                        .and_then(|path| image::open(path).ok())
+                        .map(|img| sixel::encode(&img, kitty::in_tmux()))
+                } else {
+                    None
+                };
                 let result = ImageJobResult {
                     key: job.key,
                     source: job.source,
                     cols: job.cols,
                     rows: job.rows,
                     png,
+                    sixel,
                     pdf: job.pdf,
                 };
                 if image_res_tx.send(result).is_err() {
@@ -795,6 +809,9 @@ impl App {
             let mut fallback_pdf = false;
             if let PreviewKind::Image { art, kitty, .. } = &mut self.preview.kind {
                 if let Some(png) = result.png {
+                    if let Some(data) = result.sixel {
+                        self.sixel.preload(png.clone(), data);
+                    }
                     *kitty = Some(png);
                     *art = Vec::new();
                 } else {
